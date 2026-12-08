@@ -1,0 +1,9 @@
+streamlit
+geemap
+earthengine-api
+geopandas
+fiona
+shapely
+pandas
+folium
+streamlit-folium
