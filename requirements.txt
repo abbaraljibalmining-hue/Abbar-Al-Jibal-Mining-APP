@@ -2,7 +2,7 @@ streamlit
 geemap
 earthengine-api
 geopandas
-fiona
+pyogrio
 shapely
 pandas
 folium
