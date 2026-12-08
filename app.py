@@ -273,5 +273,8 @@ if aoi is not None and results is not None:
                     st.download_button("📄 تحميل التقرير الكامل", data=full_report.encode('utf-8-sig'), file_name=f"Abbar_Report_{mode_label}.md", mime="text/markdown")
                 with col2:
                     st.download_button("📊 تحميل الجدول (CSV)", data=df.to_csv(index=False).encode('utf-8-sig'), file_name=f"Abbar_Targets_{mode_label}.csv", mime="text/csv")
-                with col3:
+                                with col3:
                     kml_full = f'<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://opengis.net"><Document><name>Abbar_{mode_label}</name>{kml_placemarks}</Document></kml>'
+                    st.download_button("🌍 تحميل دبابيس الخريطة (KML)", data=kml_full.encode('utf-8'), file_name=f"Abbar_Targets_{mode_label}.kml", mime="application/vnd.google-earth.kml+xml")
+            except Exception as e:
+                st.error(f"حدث خطأ أثناء التحليل: {e}")
