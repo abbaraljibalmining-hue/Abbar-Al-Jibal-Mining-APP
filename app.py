@@ -5,11 +5,9 @@ import geopandas as gpd
 import pandas as pd
 import json
 import zipfile
-import fiona
 from datetime import datetime
 
-fiona.drvsupport.supported_drivers['KML'] = 'rw'
-fiona.drvsupport.supported_drivers['LIBKML'] = 'rw'
+
 
 st.set_page_config(page_title="Abbar Al-Jibal Mining | الاستكشاف التعديني", layout="wide", initial_sidebar_state="expanded")
 
