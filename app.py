@@ -1,6 +1,7 @@
 import streamlit as st
 import ee
-import geemap.foliumap as geemap
+import folium
+from streamlit_folium import st_folium
 import geopandas as gpd
 import pandas as pd
 import json
@@ -188,8 +189,11 @@ def run_full_geological_engine(region, start, end):
     hillshade = ee.Terrain.hillshade(dem, 315, 45).rename('Hillshade')
     return {"s2": s2, "iron": iron_oxide, "clay": clay_s2, "s2_gold": s2_gold, "quartz": quartz_idx, "alt_aster": alt_aster, "aster_gold": aster_gold, "fusion": fusion_gold, "dem": dem, "slope": slope, "hillshade": hillshade}
 
-m = geemap.Map(center=[center_lat, center_lon], zoom=13)
-m.add_basemap("HYBRID")
+def add_ee_layer(map_obj, ee_image_object, vis_params, name):
+    map_id_dict = ee.Image(ee_image_object).getMapId(vis_params)
+    folium.raster_layers.TileLayer(tiles=map_id_dict['tile_fetcher'].url_format, attr='Google Earth Engine', name=name, overlay=True, control=True).add_to(map_obj)
+
+m = folium.Map(location=[center_lat, center_lon], zoom_start=13, tiles="https://google.com{x}&y={y}&z={z}", attr="Google Hybrid")
 results = None
 active_score_band = None
 
@@ -208,30 +212,31 @@ if aoi is not None:
 
         if gis_layer == "خريطة احتمالية الذهب المدمجة (Gold Heatmap)":
             if "الدمج المزدوج" in sensor_mode:
-                m.addLayer(results["fusion"], {'min': 0.2, 'max': 0.85, 'palette': ['blue', 'cyan', 'yellow', 'orange', 'red']}, "Fusion Gold Potential")
+                add_ee_layer(m, results["fusion"], {'min': 0.2, 'max': 0.85, 'palette': ['blue', 'cyan', 'yellow', 'orange', 'red']}, "Fusion Gold Potential")
                 st.info("🔥 **الدمج المزدوج:** المناطق **الحمراء والبرتقالية** تمثل أعلى تطابق بين عروق الكوارتز (ASTER) وأكاسيد الحديد وهالات التمعدن (Sentinel-2).")
             elif "Sentinel-2" in sensor_mode:
-                m.addLayer(results["s2_gold"], {'min': 1.2, 'max': 3.2, 'palette': ['blue', 'green', 'yellow', 'red']}, "S2 Gold Potential")
+                add_ee_layer(m, results["s2_gold"], {'min': 1.2, 'max': 3.2, 'palette': ['blue', 'green', 'yellow', 'red']}, "S2 Gold Potential")
             else:
-                m.addLayer(results["aster_gold"], {'min': 1.8, 'max': 2.7, 'palette': ['navy', 'cyan', 'yellow', 'red']}, "ASTER Gold Potential")
+                add_ee_layer(m, results["aster_gold"], {'min': 1.8, 'max': 2.7, 'palette': ['navy', 'cyan', 'yellow', 'red']}, "ASTER Gold Potential")
         elif gis_layer == "طبقة الكوارتز والسيليكا (ASTER Quartz)":
-            m.addLayer(results["quartz"], {'min': 0.95, 'max': 1.15, 'palette': ['black', 'cyan', 'yellow', 'red']}, "ASTER Quartz Veins")
+            add_ee_layer(m, results["quartz"], {'min': 0.95, 'max': 1.15, 'palette': ['black', 'cyan', 'yellow', 'red']}, "ASTER Quartz Veins")
             st.info("💎 **تحليل الكوارتز:** اللون **الأحمر الساطع** يشير لعروق الكوارتز الحرة.")
         elif gis_layer == "طبقة أكاسيد الحديد (Sentinel-2 Iron Oxide)":
-            m.addLayer(results["iron"], {'min': 1.0, 'max': 2.5, 'palette': ['blue', 'green', 'yellow', 'red']}, "S2 Iron Oxide")
+            add_ee_layer(m, results["iron"], {'min': 1.0, 'max': 2.5, 'palette': ['blue', 'green', 'yellow', 'red']}, "S2 Iron Oxide")
             st.info("🧱 **تحليل الأكاسيد:** اللون **الأحمر** يشير لنطاقات التأكسد السطحي (Gossans).")
         elif gis_layer == "تحليل الـ GIS: الصدوع والتضاريس (Hillshade & Lineaments)":
-            m.addLayer(results["hillshade"], {'min': 0, 'max': 255}, "GIS Structural Hillshade")
+            add_ee_layer(m, results["hillshade"], {'min': 0, 'max': 255}, "GIS Structural Hillshade")
             st.info("🗺️ **التحليل التركيبي (GIS Lineaments):** الخطوط الحادة والكسور المستقيمة في التضاريس تمثل الفوالق ونطاقات القص الحاضنة لعروق الذهب.")
         elif gis_layer == "تحليل الـ GIS: خريطة الانحدار والوصول الميداني (Slope)":
-            m.addLayer(results["slope"], {'min': 0, 'max': 45, 'palette': ['green', 'yellow', 'orange', 'red']}, "GIS Slope (Degrees)")
+            add_ee_layer(m, results["slope"], {'min': 0, 'max': 45, 'palette': ['green', 'yellow', 'orange', 'red']}, "GIS Slope (Degrees)")
             st.info("🚜 **تحليل الوصول الميداني (GIS Slope):** اللون **الأخضر** أرض منبسطة يسهل دخول المعدات إليها، واللون **الأحمر** جروف جبلية شديدة الانحدار.")
 
-        m.addLayer(aoi, {'color': 'gold'}, "حدود البلوك")
+        folium.GeoJson(aoi.getInfo(), name="حدود البلوك", style_function=lambda x: {'color': 'gold', 'weight': 3, 'fillOpacity': 0}).add_to(m)
+        folium.LayerControl().add_to(m)
     except Exception as e:
         st.error(f"حدث خطأ في سحب البيانات: {e}")
 
-m.to_streamlit(height=500)
+st_folium(m, width=None, height=500)
 
 if aoi is not None and results is not None:
     st.divider()
