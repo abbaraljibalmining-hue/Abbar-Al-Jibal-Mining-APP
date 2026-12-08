@@ -389,10 +389,7 @@ if aoi is not None and results is not None:
 1. **الأولوية الأولى:** البدء بأخذ عينات صخرية من النقاط التي تجمع بين ارتفاع **مؤشر الكوارتز (> 1.05)** و**أكاسيد الحديد (> 1.5)** مع التركيز على مناطق تقاطع الصدوع الظاهرة في طبقة الـ Hillshade.
 2. **السلامة واللوجستيات:** النقاط ذات الانحدار الأقل من `10°` يمكن الوصول إليها مباشرة بسيارات الدفع الرباعي، بينما النقاط ذات الانحدار الأعلى من `20°` تتطلب فريق مسح راجل.
 """
-                
-                with st.expander("📄 معاينة التقرير الجيولوجي الكامل", expanded=True):
-                    st.markdown(full_report)
-                
+                          with st.expander("📄 معاينة التقرير الجيولوجي الكامل", expanded=True):                  st.markdown(full_report)               
                 col1, col2, col3 = st.columns(3)
                 with col1:
                     st.download_button(
@@ -410,7 +407,7 @@ if aoi is not None and results is not None:
                         mime="text/csv"
                     )
                                 
-                                    with col3:
+               with col3:
                     kml_full = f'<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://opengis.net"><Document><name>Abbar_{mode_label}</name>{kml_placemarks}</Document></kml>'
                     st.download_button(
                         "🌍 تحميل دبابيس Google Earth (KML)",
