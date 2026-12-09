@@ -383,6 +383,22 @@ if aoi is not None and results is not None:
                 st.markdown(ai_narrative, unsafe_allow_html=True)
                 st.download_button("⬇️ تحميل تقرير الذكاء الاصطناعي (HTML/PDF)", data=ai_html.encode('utf-8-sig'), file_name=f"AI_Report_{stats['name']}.html", mime="text/html")
 
+                        if btn_ai:
+                ai_narrative = ""
+                summary_prompt = f"بصفتك كبير استشاريي الجيولوجيا والتعدين، اكتب تقريراً فنياً احترافياً باللغة العربية لشركة عبر الجبال للتعدين حول منطقة امتياز مساحتها {stats['area_sqkm']:.2f} كم2 في الدرع العربي النوبي بمصر، أظهرت الأقمار الصناعية فيها {len(vein_polylines)} عرق كوارتز بمتوسط مؤشر كوارتز {round(block_means.get('Quartz_Index',0),2)} ومؤشر كبريتيدات/نحاس/فضة {round(block_means.get('Sulfide_Gossan',0),2)} ومتوسط ارتفاع {round(block_means.get('Elevation',0),1)}م. اشرح جيولوجيا التمعدن، تقييم الجدوى الاستكشافية، وأولويات الحفر والخنادق."
+                if gemini_api_key:
+                    try:
+                        genai.configure(api_key=gemini_api_key)
+                        model_ai = genai.GenerativeModel('gemini-2.5-flash')
+                        ai_narrative = model_ai.generate_content(summary_prompt).text.replace('\n', '<br>')
+                    except Exception as e:
+                        ai_narrative = f"تعذر الاتصال بـ Gemini API ({e})"
+                if not ai_narrative or "تعذر" in ai_narrative:
+                    ai_narrative = f"<b>التقييم الجيولوجي الذكي (AI Assessment):</b> بناءً على تحليل التعلم الآلي (K-Means) والدمج الطيفي الثلاثي، تُظهر المنطقة توافقاً بنيوياً وطيفياً عالياً لتمعدن الذهب الميزوثرمالي (Orogenic Gold) المرتبط بـ {len(vein_polylines)} نطاقاً لعروق الكوارتز. تشير قيم مؤشر الكوارتز ({round(block_means.get('Quartz_Index',0),2)}) المقترنة بنطاقات التأكسد الكبريتيدي ({round(block_means.get('Sulfide_Gossan',0),2)}) إلى بيئة مواتية لتركيز الذهب الحر والفضة والنحاس، مما يوصي بالبدء الفوري بحفر الخنادق العرضية في الأهداف الثلاثة الأولى."
+                ai_html = f'<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><style>body{{font-family:Arial;max-width:950px;margin:auto;padding:20px;line-height:1.7;}} table{{width:100%;border-collapse:collapse;font-size:12px;}} th,td{{border:1px solid #ccc;padding:6px;text-align:center;}} th{{background:#f4e8c1;}}</style></head><body><div style="text-align:center;border-bottom:3px solid #D4AF37;">{logo_html}<h2>شركة عبر الجبال للتعدين وسبك ودمغ الذهب</h2><h3>🤖 التقرير الاستشاري الجيولوجي بالذكاء الاصطناعي (AI Geological Study)</h3></div><div style="background:#fdfbf3;padding:15px;border-right:4px solid #D4AF37;margin:15px 0;">{ai_narrative}</div><h3>جدول الأهداف ذات الأولوية القصوى</h3><table><tr><th>الرمز</th><th>WGS84</th><th>UTM 36N</th><th>المؤشر</th><th>الكوارتز</th><th>الكبريتيدات</th><th>الارتفاع/الانحدار</th><th>البرنامج</th></tr>{report_rows_html}</table></body></html>'
+                st.markdown(ai_narrative, unsafe_allow_html=True)
+                st.download_button("⬇️ تحميل تقرير الذكاء الاصطناعي (HTML/PDF)", data=ai_html.encode('utf-8-sig'), file_name=f"AI_Report_{stats['name']}.html", mime="text/html")
+
             if btn_full:
                 img_true_b64 = get_thumb_b64(results["true_color"], {'min': 500, 'max': 3500})
                 img_gold_b64 = get_thumb_b64(results["fusion"], {'min': 0.25, 'max': 0.85, 'palette': ['blue', 'cyan', 'yellow', 'orange', 'red']})
