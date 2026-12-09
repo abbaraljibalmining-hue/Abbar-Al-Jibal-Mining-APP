@@ -383,7 +383,7 @@ if aoi is not None and results is not None:
                 st.markdown(ai_narrative, unsafe_allow_html=True)
                 st.download_button("⬇️ تحميل تقرير الذكاء الاصطناعي (HTML/PDF)", data=ai_html.encode('utf-8-sig'), file_name=f"AI_Report_{stats['name']}.html", mime="text/html")
 
-             if btn_ai:
+            if btn_ai:
                 ai_narrative = ""
                 summary_prompt = f"بصفتك كبير استشاريي الجيولوجيا والتعدين، اكتب تقريراً فنياً احترافياً باللغة العربية لشركة عبر الجبال للتعدين حول منطقة امتياز مساحتها {stats['area_sqkm']:.2f} كم2 في الدرع العربي النوبي بمصر، أظهرت الأقمار الصناعية فيها {len(vein_polylines)} عرق كوارتز بمتوسط مؤشر كوارتز {round(block_means.get('Quartz_Index',0),2)} ومؤشر كبريتيدات/نحاس/فضة {round(block_means.get('Sulfide_Gossan',0),2)} ومتوسط ارتفاع {round(block_means.get('Elevation',0),1)}م. اشرح جيولوجيا التمعدن، تقييم الجدوى الاستكشافية، وأولويات الحفر والخنادق."
                 if gemini_api_key:
