@@ -54,17 +54,15 @@ with col_logout:
         st.session_state["authenticated"] = False
         st.rerun()
 
-try:
-    if "ee_service_account" in st.secrets:
-        credentials = ee.ServiceAccountCredentials(
-            st.secrets["ee_service_account"]["client_email"],
-            key_data=st.secrets["ee_service_account"]["private_key"]
-        )
+with st.sidebar:
+    ee_key_file = st.file_uploader("🔑 ارفع ملف مفتاح Google (JSON):", type=['json'])
+    if ee_key_file is not None:
+        key_dict = json.load(ee_key_file)
+        credentials = ee.ServiceAccountCredentials(key_dict["client_email"], key_data=json.dumps(key_dict))
         ee.Initialize(credentials)
+        st.success("✅ تم الاتصال بالأقمار الصناعية بنجاح!")
     else:
-        ee.Initialize()
-except Exception as e:
-    st.error(f"تفاصيل خطأ الاتصال: {e}")
+        st.warning("⚠️ ارفع ملف abbar-al-jibal-mining.json من التنزيلات لتفعيل الخريطة.")
 
 def process_uploaded_file(uploaded_file):
     file_name = uploaded_file.name.lower()
