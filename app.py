@@ -63,8 +63,8 @@ try:
         ee.Initialize(credentials)
     else:
         ee.Initialize()
-except Exception:
-    st.warning("⚠️ يرجى ربط مفتاح Google Earth Engine في إعدادات Secrets لتفعيل سحب صور الأقمار الصناعية.")
+except Exception as e:
+    st.error(f"تفاصيل خطأ الاتصال: {e}")
 
 def process_uploaded_file(uploaded_file):
     file_name = uploaded_file.name.lower()
