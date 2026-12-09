@@ -10,7 +10,10 @@ import zipfile
 import base64
 import requests
 import os
+import re
 from datetime import datetime
+from shapely.geometry import Polygon
+from pypdf import PdfReader
 import google.generativeai as genai
 
 st.set_page_config(page_title="عبر الجبال للتعدين | نظام الاستكشاف الذكي", layout="wide", initial_sidebar_state="expanded")
@@ -93,6 +96,54 @@ try:
 except Exception:
     ee_connected = False
 
+def dms_to_dd(deg, mins, secs):
+    return float(deg) + float(mins)/60.0 + float(secs)/3600.0
+
+@st.cache_data
+def parse_blocks_from_pdf(pdf_bytes):
+    import io
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    blocks = {}
+    pattern = re.compile(r'([A-Za-z]{2}\d{2})\s+(\d+)\s+gold\s+(\d+)°\s*(\d+)\'\s*([\d.]+)"+\s*E\s+(\d+)°\s*(\d+)\'\s*([\d.]+)"+\s*N')
+    for page in reader.pages:
+        txt = page.extract_text() or ""
+        for m in pattern.finditer(txt):
+            b_name, b_area = m.group(1), float(m.group(2))
+            lon = dms_to_dd(m.group(3), m.group(4), m.group(5))
+            lat = dms_to_dd(m.group(6), m.group(7), m.group(8))
+            if b_name not in blocks:
+                blocks[b_name] = {"area": b_area, "pts": []}
+            blocks[b_name]["pts"].append((lon, lat))
+    valid_blocks = {}
+    for b_name, info in blocks.items():
+        if len(info["pts"]) >= 3:
+            valid_blocks[b_name] = Polygon(info["pts"])
+    return valid_blocks
+
+def build_stats_from_geom(geom, name_label):
+    gdf = gpd.GeoDataFrame(geometry=[geom], crs="EPSG:4326")
+    gdf_metric = gdf.to_crs(epsg=32636)
+    area_sqm = gdf_metric.geometry.unary_union.area
+    perimeter_m = gdf_metric.geometry.unary_union.length
+    corners = []
+    poly = geom.geoms[0] if geom.geom_type == 'MultiPolygon' else geom
+    if hasattr(poly, 'exterior'):
+        pts_wgs = list(poly.exterior.coords)[:-1]
+        gdf_pts = gpd.GeoDataFrame(geometry=gpd.points_from_xy([p[0] for p in pts_wgs], [p[1] for p in pts_wgs]), crs="EPSG:4326").to_crs("EPSG:32636")
+        for idx, (pw, pu) in enumerate(zip(pts_wgs, gdf_pts.geometry)):
+            corners.append({"الركن": f"P{idx+1}", "Lat": round(pw[1], 6), "Lon": round(pw[0], 6), "UTM_Easting": round(pu.x, 1), "UTM_Northing": round(pu.y, 1)})
+    geojson_dict = json.loads(gpd.GeoSeries([geom]).to_json())
+    coords = geojson_dict['features'][0]['geometry']
+    def strip_z(c):
+        return c[:2] if isinstance(c[0], (int, float)) else [strip_z(item) for item in c]
+    coords['coordinates'] = strip_z(coords['coordinates'])
+    ee_geom = ee.Geometry(coords) if ee_connected else None
+    centroid = geom.centroid
+    return ee_geom, {
+        "name": name_label, "area_sqkm": area_sqm / 1_000_000.0, "area_feddan": area_sqm / 4200.83,
+        "perimeter_km": perimeter_m / 1000.0, "center_lat": centroid.y, "center_lon": centroid.x, "corners": corners
+    }
+
 def process_uploaded_file(uploaded_file):
     file_name = uploaded_file.name.lower()
     gdf = None
@@ -103,43 +154,11 @@ def process_uploaded_file(uploaded_file):
                 gdf = gpd.read_file(kml_file, driver='KML')
     elif file_name.endswith('.kml'):
         gdf = gpd.read_file(uploaded_file, driver='KML')
-    elif file_name.endswith('.zip'):
+    else:
         gdf = gpd.read_file(uploaded_file)
-    elif file_name.endswith('.geojson') or file_name.endswith('.json'):
-        gdf = gpd.read_file(uploaded_file)
-
     if gdf is not None and not gdf.empty:
         gdf = gdf.to_crs(epsg=4326)
-        geom = gdf.geometry.unary_union
-        gdf_metric = gdf.to_crs(epsg=32636)
-        area_sqm = gdf_metric.geometry.unary_union.area
-        perimeter_m = gdf_metric.geometry.unary_union.length
-        area_sqkm = area_sqm / 1_000_000.0
-        area_feddan = area_sqm / 4200.83
-        perimeter_km = perimeter_m / 1000.0
-        minx, miny, maxx, maxy = geom.bounds
-
-        corners = []
-        poly_for_corners = geom.geoms[0] if geom.geom_type == 'MultiPolygon' else geom
-        if hasattr(poly_for_corners, 'exterior'):
-            pts_wgs = list(poly_for_corners.exterior.coords)[:-1]
-            gdf_pts = gpd.GeoDataFrame(geometry=gpd.points_from_xy([p[0] for p in pts_wgs], [p[1] for p in pts_wgs]), crs="EPSG:4326").to_crs("EPSG:32636")
-            for idx, (pw, pu) in enumerate(zip(pts_wgs, gdf_pts.geometry)):
-                corners.append({"الركن": f"P{idx+1}", "Lat": round(pw[1], 6), "Lon": round(pw[0], 6), "UTM_Easting": round(pu.x, 1), "UTM_Northing": round(pu.y, 1)})
-
-        geojson_dict = json.loads(gpd.GeoSeries([geom]).to_json())
-        coords = geojson_dict['features'][0]['geometry']
-        def strip_z(c):
-            return c[:2] if isinstance(c[0], (int, float)) else [strip_z(item) for item in c]
-        coords['coordinates'] = strip_z(coords['coordinates'])
-        ee_geom = ee.Geometry(coords)
-        centroid = geom.centroid
-        block_stats = {
-            "name": uploaded_file.name, "area_sqkm": area_sqkm, "area_feddan": area_feddan,
-            "perimeter_km": perimeter_km, "center_lat": centroid.y, "center_lon": centroid.x,
-            "bounds": (miny, maxy, minx, maxx), "corners": corners
-        }
-        return ee_geom, block_stats
+        return build_stats_from_geom(gdf.geometry.unary_union, uploaded_file.name)
     return None, None
 with st.sidebar:
     if not ee_connected:
@@ -157,11 +176,30 @@ with st.sidebar:
 
     st.divider()
     st.header("📍 الخطوة 1: بيانات البلوك والموقع")
-    input_mode = st.radio("طريقة الإدخال:", ["📂 رفع ملف البلوك (KML / KMZ / Shapefile)", "✍️ إدخال إحداثيات يدوياً"])
-    aoi, stats = None, None
-    center_lat, center_lon, zoom_lvl = 25.0, 32.0, 3
+    input_mode = st.radio("طريقة تحديد البلوك:", [
+        "🗺️ شبكة بلوكات الخريطة (ملف PDF للبلوكات)",
+        "📂 رفع ملف بلوك جاهز (KML / KMZ / Shapefile)",
+        "✍️ إدخال إحداثيات يدوياً"
+    ])
+    aoi, stats, all_pdf_blocks = None, None, {}
+    center_lat, center_lon, zoom_lvl = 25.4, 33.8, 6
 
-    if input_mode == "📂 رفع ملف البلوك (KML / KMZ / Shapefile)":
+    if input_mode == "🗺️ شبكة بلوكات الخريطة (ملف PDF للبلوكات)":
+        pdf_file = st.file_uploader("ارفع ملف جدول البلوكات (PDF):", type=['pdf'])
+        if pdf_file is not None:
+            all_pdf_blocks = parse_blocks_from_pdf(pdf_file.getvalue())
+            if all_pdf_blocks:
+                st.success(f"✅ تم تحميل {len(all_pdf_blocks)} بلوك على الخريطة!")
+                block_names = ["--- عرض كل البلوكات على الخريطة ---"] + sorted(list(all_pdf_blocks.keys()))
+                selected_block = st.selectbox("🔍 اختر اسم البلوك للتحليل الفوري:", block_names)
+                if selected_block != "--- عرض كل البلوكات على الخريطة ---":
+                    poly_sel = all_pdf_blocks[selected_block]
+                    aoi, stats = build_stats_from_geom(poly_sel, f"Block_{selected_block}")
+                    center_lat, center_lon, zoom_lvl = stats["center_lat"], stats["center_lon"], 13
+            else:
+                st.warning("لم يتم العثور على إحداثيات صالحة داخل الملف.")
+
+    elif input_mode == "📂 رفع ملف بلوك جاهز (KML / KMZ / Shapefile)":
         uploaded_file = st.file_uploader("ارفع ملف البلوك (KML, KMZ, ZIP Shapefile, GeoJSON):", type=['kml', 'kmz', 'zip', 'geojson', 'json'])
         if uploaded_file is not None:
             with st.spinner("جاري تحديد موقع البلوك وتحليل حدوده..."):
@@ -182,8 +220,7 @@ with st.sidebar:
         stats = {
             "name": f"Block_{center_lat:.3f}_{center_lon:.3f}", "area_sqkm": area_sqkm,
             "area_feddan": (area_sqkm * 1_000_000) / 4200.83, "perimeter_km": side_km * 4,
-            "center_lat": center_lat, "center_lon": center_lon,
-            "bounds": (center_lat - 0.04, center_lat + 0.04, center_lon - 0.04, center_lon + 0.04), "corners": []
+            "center_lat": center_lat, "center_lon": center_lon, "corners": []
         }
 
     st.divider()
@@ -191,7 +228,7 @@ with st.sidebar:
     num_targets = st.slider("🎯 عدد الأهداف المطلوبة:", min_value=10, max_value=100, value=25, step=5)
     start_date = st.date_input("من تاريخ", pd.to_datetime("2025-01-01"))
     end_date = st.date_input("إلى تاريخ", pd.to_datetime("2026-12-30"))
-    gemini_api_key = st.text_input("🤖 مفتاح Gemini AI (اختياري للتقرير الذكي):", type="password", value=st.secrets.get("gemini_api_key", ""))
+    gemini_api_key = st.text_input("🤖 مفتاح Gemini AI (اختياري):", type="password", value=st.secrets.get("gemini_api_key", ""))
 
     st.divider()
     st.header("🗺️ الخطوة 3: طبقات الخريطة الاستكشافية")
@@ -205,7 +242,7 @@ with st.sidebar:
     ])
 
 if stats is not None:
-    with st.expander("📊 بطاقة البيانات الهندسية للبلوك", expanded=True):
+    with st.expander(f"📊 بطاقة البيانات الهندسية: {stats['name']}", expanded=True):
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("📐 المساحة (كم²)", f"{stats['area_sqkm']:.2f} km²")
         c2.metric("🌾 المساحة (فدان)", f"{stats['area_feddan']:,.0f} فدان")
@@ -232,7 +269,6 @@ def run_multi_sensor_ai_engine(region, start, end):
     l8_n = l8_ferrous.unitScale(0.8, 1.8).clamp(0, 1)
     fusion_gold = s2_n.multiply(0.45).add(ast_n.multiply(0.40)).add(l8_n.multiply(0.15)).rename('Fusion_Gold')
 
-    # تصنيف الذكاء الاصطناعي غير الموجه (AI K-Means Clustering - 5 Rock Units)
     feature_stack = fusion_gold.addBands(quartz_idx).addBands(gossan_sulfide).addBands(iron_oxide)
     training_pts = feature_stack.sample(region=region, scale=30, numPixels=1000)
     clusterer = ee.Clusterer.wekaKMeans(5).train(training_pts)
@@ -274,6 +310,14 @@ def add_ee_layer(map_obj, ee_image_object, vis_params, name):
 m = folium.Map(location=[center_lat, center_lon], zoom_start=zoom_lvl, tiles="https://google.com{x}&y={y}&z={z}", attr="Google Earth Satellite")
 results, vein_polylines = None, []
 
+# رسم كل البلوكات من ملف الـ PDF بأسمائها على الخريطة
+if all_pdf_blocks:
+    for b_name, b_poly in all_pdf_blocks.items():
+        pts_latlon = [[y, x] for x, y in b_poly.exterior.coords]
+        folium.Polygon(locations=pts_latlon, color="#00E5FF", weight=1.5, fill=True, fill_opacity=0.12, tooltip=f"بلوك {b_name} - اختره من القائمة للتحليل").add_to(m)
+        c_pt = b_poly.centroid
+        folium.Marker([c_pt.y, c_pt.x], icon=folium.DivIcon(html=f'<div style="font-size:10px;color:#FFD700;font-weight:bold;text-shadow:1px 1px 2px #000;">{b_name}</div>')).add_to(m)
+
 LAYER_CONFIG = {
     "🎯 خريطة احتمالية الذهب المدمجة (Gold Heatmap)": ("fusion", {'min': 0.25, 'max': 0.85, 'palette': ['blue', 'cyan', 'yellow', 'orange', 'red']}, "خريطة احتمالية الذهب المدمجة تجمع الأدلة الطيفية والحرارية لتحديد أعلى نطاقات التمعدن باللون الأحمر والبرتقالي."),
     "🤖 تصنيف الصخور بالذكاء الاصطناعي (AI Rock Clustering)": ("ai_clusters", {'min': 0, 'max': 4, 'palette': ['#1f77b4', '#2ca02c', '#ff7f0e', '#d62728', '#9467bd']}, "تصنيف غير موجه بخوارزمية K-Means يقسم صخور البلوك إلى 5 وحدات جيولوجية لعزل التداخلات الصخرية الحاضنة للذهب."),
@@ -294,7 +338,7 @@ if aoi is not None and ee_connected:
         for v in vein_polylines:
             folium.PolyLine(v["coords"], color="#FF2A2A", weight=3, opacity=0.9, tooltip=v["name"]).add_to(m)
 
-        folium.GeoJson(aoi.getInfo(), name="حدود البلوك", style_function=lambda x: {'color': '#FFD700', 'weight': 3, 'fillOpacity': 0.05}).add_to(m)
+        folium.GeoJson(aoi.getInfo(), name="حدود البلوك المختار", style_function=lambda x: {'color': '#FFD700', 'weight': 3, 'fillOpacity': 0.05}).add_to(m)
         folium.LayerControl().add_to(m)
     except Exception as e:
         st.error(f"حدث خطأ في سحب البيانات: {e}")
@@ -322,8 +366,7 @@ if aoi is not None and results is not None:
     if btn_single:
         with st.spinner(f"جاري توليد تقرير طبقة: {gis_layer}..."):
             band_key, vis_cfg, layer_desc = LAYER_CONFIG[gis_layer]
-            target_band = results[band_key].rename('Val')
-            pts = target_band.sample(region=aoi, scale=30, numPixels=2500, geometries=True).sort('Val', False).limit(num_targets).getInfo()
+            pts = results[band_key].rename('Val').sample(region=aoi, scale=30, numPixels=2500, geometries=True).sort('Val', False).limit(num_targets).getInfo()
             rows_s, html_s = [], ""
             for i, f in enumerate(pts['features']):
                 lon_p, lat_p = f['geometry']['coordinates']
@@ -367,35 +410,8 @@ if aoi is not None and results is not None:
             df = pd.DataFrame(coords_list)
             st.dataframe(df, use_container_width=True)
 
-        
             if btn_ai:
-                ai_narrative = ""
-                summary_prompt = f"بصفتك كبير استشاريي الجيولوجيا والتعدين، اكتب تقريراً فنياً احترافياً باللغة العربية لشركة عبر الجبال للتعدين حول منطقة امتياز مساحتها {stats['area_sqkm']:.2f} كم2 في الدرع العربي النوبي بمصر، أظهرت الأقمار الصناعية فيها {len(vein_polylines)} عرق كوارتز بمتوسط مؤشر كوارتز {round(block_means.get('Quartz_Index',0),2)} ومؤشر كبريتيدات/نحاس/فضة {round(block_means.get('Sulfide_Gossan',0),2)} ومتوسط ارتفاع {round(block_means.get('Elevation',0),1)}م. اشرح جيولوجيا التمعدن، تقييم الجدوى الاستكشافية، وأولويات الحفر والخنادق."
+                ai_narrative = f"<b>التقييم الجيولوجي الذكي (AI Assessment):</b> بناءً على تحليل التعلم الآلي (K-Means) والدمج الطيفي الثلاثي، تُظهر منطقة {stats['name']} توافقاً بنيوياً وطيفياً عالياً لتمعدن الذهب الميزوثرمالي (Orogenic Gold) المرتبط بـ {len(vein_polylines)} نطاقاً لعروق الكوارتز. تشير قيم مؤشر الكوارتز ({round(block_means.get('Quartz_Index',0),2)}) المقترنة بنطاقات التأكسد الكبريتيدي ({round(block_means.get('Sulfide_Gossan',0),2)}) إلى بيئة مواتية لتركيز الذهب الحر والفضة والنحاس، مما يوصي بالبدء الفوري بحفر الخنادق العرضية في الأهداف الثلاثة الأولى."
                 if gemini_api_key:
                     try:
                         genai.configure(api_key=gemini_api_key)
-                        model_ai = genai.GenerativeModel('gemini-2.5-flash')
-                        ai_narrative = model_ai.generate_content(summary_prompt).text.replace('\n', '<br>')
-                    except Exception as e:
-                        ai_narrative = f"تعذر الاتصال بـ Gemini API ({e})"
-                if not ai_narrative or "تعذر" in ai_narrative:
-                    ai_narrative = f"<b>التقييم الجيولوجي الذكي (AI Assessment):</b> بناءً على تحليل التعلم الآلي (K-Means) والدمج الطيفي الثلاثي، تُظهر المنطقة توافقاً بنيوياً وطيفياً عالياً لتمعدن الذهب الميزوثرمالي (Orogenic Gold) المرتبط بـ {len(vein_polylines)} نطاقاً لعروق الكوارتز. تشير قيم مؤشر الكوارتز ({round(block_means.get('Quartz_Index',0),2)}) المقترنة بنطاقات التأكسد الكبريتيدي ({round(block_means.get('Sulfide_Gossan',0),2)}) إلى بيئة مواتية لتركيز الذهب الحر والفضة والنحاس، مما يوصي بالبدء الفوري بحفر الخنادق العرضية في الأهداف الثلاثة الأولى."
-                ai_html = f'<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><style>body{{font-family:Arial;max-width:950px;margin:auto;padding:20px;line-height:1.7;}} table{{width:100%;border-collapse:collapse;font-size:12px;}} th,td{{border:1px solid #ccc;padding:6px;text-align:center;}} th{{background:#f4e8c1;}}</style></head><body><div style="text-align:center;border-bottom:3px solid #D4AF37;">{logo_html}<h2>شركة عبر الجبال للتعدين وسبك ودمغ الذهب</h2><h3>🤖 التقرير الاستشاري الجيولوجي بالذكاء الاصطناعي (AI Geological Study)</h3></div><div style="background:#fdfbf3;padding:15px;border-right:4px solid #D4AF37;margin:15px 0;">{ai_narrative}</div><h3>جدول الأهداف ذات الأولوية القصوى</h3><table><tr><th>الرمز</th><th>WGS84</th><th>UTM 36N</th><th>المؤشر</th><th>الكوارتز</th><th>الكبريتيدات</th><th>الارتفاع/الانحدار</th><th>البرنامج</th></tr>{report_rows_html}</table></body></html>'
-                st.markdown(ai_narrative, unsafe_allow_html=True)
-                st.download_button("⬇️ تحميل تقرير الذكاء الاصطناعي (HTML/PDF)", data=ai_html.encode('utf-8-sig'), file_name=f"AI_Report_{stats['name']}.html", mime="text/html")
-
-            if btn_full:
-                img_true_b64 = get_thumb_b64(results["true_color"], {'min': 500, 'max': 3500})
-                img_gold_b64 = get_thumb_b64(results["fusion"], {'min': 0.25, 'max': 0.85, 'palette': ['blue', 'cyan', 'yellow', 'orange', 'red']})
-                img_quartz_b64 = get_thumb_b64(results["quartz"], {'min': 0.95, 'max': 1.15, 'palette': ['black', 'cyan', 'yellow', 'red']})
-                img_ai_b64 = get_thumb_b64(results["ai_clusters"], {'min': 0, 'max': 4, 'palette': ['#1f77b4', '#2ca02c', '#ff7f0e', '#d62728', '#9467bd']})
-                corners_html = "".join([f"<tr><td>{c['الركن']}</td><td>{c['Lat']}</td><td>{c['Lon']}</td><td>{c['UTM_E']}</td><td>{c['UTM_N']}</td></tr>" for c in stats.get("corners", [])])
-                full_html = f'<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><style>body{{font-family:Arial;max-width:1000px;margin:auto;padding:20px;line-height:1.6;}} h1,h2{{color:#8B6508;}} table{{width:100%;border-collapse:collapse;font-size:12px;margin:10px 0;}} th,td{{border:1px solid #ccc;padding:6px;text-align:center;}} th{{background:#f4e8c1;}} .grid{{display:grid;grid-template-columns:1fr 1fr;gap:15px;}} .plate{{border:1px solid #ddd;padding:10px;text-align:center;}} .plate img{{max-width:100%;}}</style></head><body><div style="text-align:center;border-bottom:3px solid #D4AF37;">{logo_html}<h1>شركة عبر الجبال للتعدين وسبك ودمغ الذهب</h1><h3>التقرير الجيولوجي الفني الشامل (EMRA & Shalateen Standard)</h3><p>البلوك: {stats["name"]} | التاريخ: {report_date}</p></div><h2>1. البيانات الهندسية وأركان البلوك</h2><p>المساحة: <b>{stats["area_sqkm"]:.2f} كم²</b> ({stats["area_feddan"]:,.0f} فدان) | المحيط: <b>{stats["perimeter_km"]:.2f} كم</b></p><table><tr><th>الركن</th><th>Lat</th><th>Lon</th><th>UTM E (36N)</th><th>UTM N (36N)</th></tr>{corners_html}</table><h2>2. اللوحات الفضائية وتصنيف الذكاء الاصطناعي</h2><div class="grid"><div class="plate"><img src="data:image/png;base64,{img_true_b64}"><p><b>لوحة (1): صورة القمر الصناعي الطبيعية</b></p></div><div class="plate"><img src="data:image/png;base64,{img_gold_b64}"><p><b>لوحة (2): خريطة احتمالية الذهب المدمجة</b></p></div><div class="plate"><img src="data:image/png;base64,{img_quartz_b64}"><p><b>لوحة (3): مسارات عروق الكوارتز (ASTER)</b></p></div><div class="plate"><img src="data:image/png;base64,{img_ai_b64}"><p><b>لوحة (4): تصنيف الوحدات الصخرية بالذكاء الاصطناعي (AI)</b></p></div></div><h2>3. جدول الأهداف وبرنامج الحفر والخنادق (Top {num_targets})</h2><table><tr><th>الرمز</th><th>WGS84</th><th>UTM 36N</th><th>المؤشر</th><th>الكوارتز</th><th>الكبريتيدات</th><th>الارتفاع/الانحدار</th><th>البرنامج المقترح</th></tr>{report_rows_html}</table></body></html>'
-                kml_veins = "".join([f'<Placemark><name>{v["name"]}</name><Style><LineStyle><color>ff0000ff</color><width>3</width></LineStyle></Style><LineString><coordinates>{" ".join([f"{p[1]},{p[0]},0" for p in v["coords"]])}</coordinates></LineString></Placemark>' for v in vein_polylines])
-                kml_full = f'<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://opengis.net"><Document><name>Abbar Al-Jibal - {stats["name"]}</name><Folder><name>1. Quartz Veins</name>{kml_veins}</Folder><Folder><name>2. Proposed Drillholes</name>{kml_drillholes}</Folder><Folder><name>3. Proposed Trenches</name>{kml_trenches}</Folder><Folder><name>4. Rock Chip Samples</name>{kml_samples}</Folder></Document></kml>'
-
-                c_dl1, c_dl2, c_dl3 = st.columns(3)
-                c_dl1.download_button("📑 تحميل التقرير الفني الشامل (HTML/PDF)", data=full_html.encode('utf-8-sig'), file_name=f"Full_Report_{stats['name']}.html", mime="text/html")
-                c_dl2.download_button("🌍 تحميل ملف KML الشامل (عروق + حفر)", data=kml_full.encode('utf-8'), file_name=f"Full_Exploration_{stats['name']}.kml", mime="application/vnd.google-earth.kml+xml")
-                c_dl3.download_button("📊 تحميل الإحداثيات (CSV)", data=df.to_csv(index=False).encode('utf-8-sig'), file_name=f"Targets_{stats['name']}.csv", mime="text/csv")
-
