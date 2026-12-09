@@ -1,9 +1,11 @@
 streamlit
-geemap
 earthengine-api
+folium
+streamlit-folium
 geopandas
 pyogrio
 shapely
 pandas
-folium
-streamlit-folium
+numpy
+scikit-image
+requests
