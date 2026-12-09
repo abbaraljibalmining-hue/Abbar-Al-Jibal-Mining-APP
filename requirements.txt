@@ -9,3 +9,4 @@ pandas
 numpy
 scikit-image
 requests
+google-generativeai
