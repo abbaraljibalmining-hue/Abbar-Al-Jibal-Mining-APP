@@ -10,3 +10,4 @@ numpy
 scikit-image
 requests
 google-generativeai
+pypdf
