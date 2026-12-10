@@ -1103,7 +1103,7 @@ elif work_mode == "compare":
 else:
     bm = all_metrics_map[selected_single_name]
     st.subheader(f"🎯 استكشاف البلوك: {bm['name']}")
-            m1, m2, m3, m4 = st.columns(4)
+                m1, m2, m3, m4 = st.columns(4)
     m1.metric("المساحة كم2", f"{bm['area_sqkm']}")
     m2.metric("المساحة فدان", f"{bm['area_feddan']}")
     m3.metric("المحيط كم", f"{bm['perimeter_km']}")
