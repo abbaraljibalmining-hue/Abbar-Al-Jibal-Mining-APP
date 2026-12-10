@@ -97,7 +97,6 @@ try:
         ee_connected = True
 except Exception:
     ee_connected = False
-
 def dms_to_dd(deg, mins, secs):
     return float(deg) + float(mins)/60.0 + float(secs)/3600.0
 
@@ -105,17 +104,15 @@ def dms_to_dd(deg, mins, secs):
 def parse_blocks_from_pdf(pdf_bytes):
     reader = PdfReader(io.BytesIO(pdf_bytes))
     blocks = {}
-    pattern = re.compile(r'([A-Za-z]{2}\d{2})\s+(\d+)\s+gold\s+(\d+)°\s*(\d+)\'\s*([\d.]+)"+\s*E\s+(\d+)°\s*(\d+)\'\s*([\d.]+)"+\s*N')
+    pattern = re.compile(r'([A-Za-z]{2}\d{2}).*?(\d+)°\s*(\d+)[\'’]\s*([\d.]+)[\"”]?\s*E\s+(\d+)°\s*(\d+)[\'’]\s*([\d.]+)[\"”]?\s*N')
     for page in reader.pages:
-        txt = page.extract_text() or ""
+        txt = (page.extract_text() or "").replace('\n', ' ')
         for m in pattern.finditer(txt):
-            b_name, b_area = m.group(1), float(m.group(2))
-            lon = dms_to_dd(m.group(3), m.group(4), m.group(5))
-            lat = dms_to_dd(m.group(6), m.group(7), m.group(8))
-            if b_name not in blocks:
-                blocks[b_name] = {"area": b_area, "pts": []}
-            blocks[b_name]["pts"].append((lon, lat))
-    return {b_name: Polygon(info["pts"]) for b_name, info in blocks.items() if len(info["pts"]) >= 3}
+            b_name = m.group(1)
+            lon = dms_to_dd(m.group(2), m.group(3), m.group(4))
+            lat = dms_to_dd(m.group(5), m.group(6), m.group(7))
+            blocks.setdefault(b_name, []).append((lon, lat))
+    return {k: Polygon(v) for k, v in blocks.items() if len(v) >= 3}
 
 def build_stats_from_geom(geom, name_label):
     gdf = gpd.GeoDataFrame(geometry=[geom], crs="EPSG:4326")
@@ -141,7 +138,7 @@ def build_stats_from_geom(geom, name_label):
         "perimeter_km": perimeter_m / 1000.0, "center_lat": centroid.y, "center_lon": centroid.x, "corners": corners
     }
 
-def process_uploaded_file(uploaded_file):
+def process_kml_file(uploaded_file):
     file_name = uploaded_file.name.lower()
     gdf = None
     if file_name.endswith('.kmz'):
@@ -151,12 +148,13 @@ def process_uploaded_file(uploaded_file):
                 gdf = gpd.read_file(kml_file, driver='KML')
     elif file_name.endswith('.kml'):
         gdf = gpd.read_file(uploaded_file, driver='KML')
-    else:
-        gdf = gpd.read_file(uploaded_file)
     if gdf is not None and not gdf.empty:
         gdf = gdf.to_crs(epsg=4326)
-        return build_stats_from_geom(gdf.geometry.unary_union, uploaded_file.name)
+        polys = gdf[gdf.geometry.type.isin(['Polygon', 'MultiPolygon'])]
+        target_geom = polys.geometry.unary_union if not polys.empty else gdf.geometry.unary_union
+        return build_stats_from_geom(target_geom, uploaded_file.name)
     return None, None
+
 with st.sidebar:
     if not ee_connected:
         st.header("🔑 تفعيل الاتصال الفضائي")
@@ -172,38 +170,39 @@ with st.sidebar:
         st.success("🛰️ متصل بالأقمار الصناعية والرادار والـ GIS")
 
     st.divider()
-    st.header("📍 1. بيانات البلوك والموقع")
+    st.header("📍 1. تحديد البلوك والموقع")
     input_mode = st.radio("طريقة الإدخال:", [
-        "🗺️ شبكة بلوكات الخريطة (ملف PDF للبلوكات)",
-        "📂 رفع ملف بلوك (KML / KMZ / Shapefile)",
+        "📂 رفع ملف (PDF البلوكات أو KML / KMZ)",
         "✍️ إدخال إحداثيات يدوياً"
     ])
     aoi, stats, all_pdf_blocks = None, None, {}
     center_lat, center_lon, zoom_lvl = 25.4, 33.8, 6
 
-    if input_mode == "🗺️ شبكة بلوكات الخريطة (ملف PDF للبلوكات)":
-        pdf_file = st.file_uploader("ارفع ملف جدول البلوكات (PDF):", type=['pdf'])
-        if pdf_file is not None:
-            all_pdf_blocks = parse_blocks_from_pdf(pdf_file.getvalue())
-            if all_pdf_blocks:
-                st.success(f"✅ تم تحميل {len(all_pdf_blocks)} بلوك على الخريطة!")
-                block_names = ["--- عرض كل البلوكات على الخريطة ---"] + sorted(list(all_pdf_blocks.keys()))
-                selected_block = st.selectbox("🔍 اختر اسم البلوك:", block_names)
-                if selected_block != "--- عرض كل البلوكات على الخريطة ---":
-                    aoi, stats = build_stats_from_geom(all_pdf_blocks[selected_block], f"Block_{selected_block}")
-                    center_lat, center_lon, zoom_lvl = stats["center_lat"], stats["center_lon"], 13
-    elif input_mode == "📂 رفع ملف بلوك (KML / KMZ / Shapefile)":
-        uploaded_file = st.file_uploader("ارفع ملف البلوك (KML, KMZ, ZIP Shapefile):", type=['kml', 'kmz', 'zip', 'geojson', 'json'])
-        if uploaded_file is not None:
-            try:
-                aoi, stats = process_uploaded_file(uploaded_file)
-                center_lat, center_lon, zoom_lvl = stats["center_lat"], stats["center_lon"], 14
-            except Exception as e:
-                st.error(f"خطأ في قراءة الملف: {e}")
+    if input_mode == "📂 رفع ملف (PDF البلوكات أو KML / KMZ)":
+        up_file = st.file_uploader("ارفع ملف PDF للبلوكات أو ملف KML / KMZ:", type=['pdf', 'kml', 'kmz'])
+        if up_file is not None:
+            if up_file.name.lower().endswith('.pdf'):
+                all_pdf_blocks = parse_blocks_from_pdf(up_file.getvalue())
+                if all_pdf_blocks:
+                    st.success(f"✅ تم تحميل {len(all_pdf_blocks)} بلوك على الخريطة!")
+                    block_names = ["--- عرض كل البلوكات على الخريطة ---"] + sorted(list(all_pdf_blocks.keys()))
+                    selected_block = st.selectbox("🔍 اختر اسم البلوك:", block_names)
+                    if selected_block != "--- عرض كل البلوكات على الخريطة ---":
+                        aoi, stats = build_stats_from_geom(all_pdf_blocks[selected_block], f"Block_{selected_block}")
+                        center_lat, center_lon, zoom_lvl = stats["center_lat"], stats["center_lon"], 13
+                else:
+                    st.warning("لم يتم العثور على إحداثيات بصيغة البلوكات داخل الـ PDF.")
+            else:
+                try:
+                    aoi, stats = process_kml_file(up_file)
+                    if stats:
+                        center_lat, center_lon, zoom_lvl = stats["center_lat"], stats["center_lon"], 13
+                except Exception as e:
+                    st.error(f"خطأ في قراءة ملف KML: {e}")
     else:
-        center_lat = st.number_input("خط العرض (Latitude)", value=25.4320, format="%.5f")
-        center_lon = st.number_input("خط الطول (Longitude)", value=33.7850, format="%.5f")
-        buffer_km = st.slider("نصف القطر (كم)", 1, 25, 4)
+        center_lat = st.number_input("خط العرض (Latitude)", value=24.9375, format="%.5f")
+        center_lon = st.number_input("خط الطول (Longitude)", value=33.9375, format="%.5f")
+        buffer_km = st.slider("نصف القطر (كم)", 1, 25, 5)
         zoom_lvl = 13
         if ee_connected:
             aoi = ee.Geometry.Point([center_lon, center_lat]).buffer(buffer_km * 1000).bounds()
@@ -226,7 +225,6 @@ with st.sidebar:
         st.success("✅ محركات الذكاء الاصطناعي الثلاثة مفعّلة (3/3 AI)")
     else:
         st.info("ℹ️ محركا K-Means و PCA مفعّلان تلقائياً (2/3 AI)")
-
     st.divider()
     st.header("🗺️ 3. طبقات الخريطة والـ GIS (13 طبقة)")
     gis_layer = st.radio("اختر الطبقة للعرض على الخريطة:", [
@@ -291,7 +289,6 @@ def run_quad_sensor_gis_engine(region, start, end, max_scenes):
     l12_placer = ee.Image('WWF/HydroSHEDS/15ACC').clip(region).unmask(1).log10().rename('Placer_Hydrology')
     l13_slope = ee.Terrain.slope(dem).rename('Slope')
 
-
     fusion = (s2_score.unitScale(1.0, 3.5).clamp(0, 1).multiply(0.35)
               .add(aster_score.unitScale(1.8, 2.8).clamp(0, 1).multiply(0.35))
               .add(l7_copper.unitScale(0.8, 1.8).clamp(0, 1).multiply(0.15))
@@ -328,12 +325,13 @@ def extract_vein_polylines(score_img, region):
         return vein_lines
     except Exception:
         return []
-
 def add_ee_layer(map_obj, ee_image_object, vis_params, name):
     map_id_dict = ee.Image(ee_image_object).getMapId(vis_params)
     folium.raster_layers.TileLayer(tiles=map_id_dict['tile_fetcher'].url_format, attr='Google Earth Engine', name=name, overlay=True, control=True).add_to(map_obj)
 
-m = folium.Map(location=[center_lat, center_lon], zoom_start=zoom_lvl, tiles="https://arcgisonline.com{z}/{y}/{x}", attr="Esri World Satellite")
+# خريطة قمر صناعي حية من Google Earth (Google Hybrid Satellite)
+m = folium.Map(location=[center_lat, center_lon], zoom_start=zoom_lvl, tiles="https://google.com{x}&y={y}&z={z}", attr="Google Earth Hybrid")
+
 results, vein_polylines = None, []
 
 if all_pdf_blocks:
@@ -375,6 +373,7 @@ if aoi is not None and ee_connected:
         st.error(f"حدث خطأ في سحب البيانات: {e}")
 
 st_folium(m, width=None, height=500, returned_objects=[])
+
 if aoi is not None and results is not None:
     st.divider()
     st.subheader("🤖 التحليل الشامل بالذكاء الاصطناعي (دمج الـ 4 أقمار + أدوات ArcGIS/QGIS + 3x AI)")
@@ -382,8 +381,9 @@ if aoi is not None and results is not None:
         with st.spinner("جاري دمج الـ 4 أقمار وتحليلات ArcGIS/QGIS وتصوير اللوحات الفضائية وتوليد التقرير..."):
             cnt = results["counts"]
             stack = results['fusion'].rename('Score').addBands(results['l4_quartz']).addBands(results['l2_gossan']).addBands(results['l7_copper']).addBands(results['l9_radar']).addBands(results['l11_fault_dens']).addBands(results['l12_placer']).addBands(results['ai_clusters']).addBands(results['dem']).addBands(results['l13_slope'])
-            top_points = stack.sample(region=aoi, scale=30, numPixels=4500, geometries=True).sort('Score', False).limit(num_targets).getInfo()
-            block_means = stack.reduceRegion(reducer=ee.Reducer.mean(), geometry=aoi, scale=60, maxPixels=1e9).getInfo()
+            dyn_scale = 250 if stats['area_sqkm'] > 500 else 30
+            top_points = stack.sample(region=aoi, scale=dyn_scale, numPixels=2500, geometries=True).sort('Score', False).limit(num_targets).getInfo()
+            block_means = stack.reduceRegion(reducer=ee.Reducer.mean(), geometry=aoi, scale=dyn_scale * 2, maxPixels=1e9).getInfo()
             raw_pts = [(f['geometry']['coordinates'][0], f['geometry']['coordinates'][1], f['properties']) for f in top_points['features']]
             gdf_targets = gpd.GeoDataFrame(geometry=gpd.points_from_xy([p[0] for p in raw_pts], [p[1] for p in raw_pts]), crs="EPSG:4326").to_crs("EPSG:32636")
 
@@ -415,56 +415,9 @@ if aoi is not None and results is not None:
             df = pd.DataFrame(coords_list)
             st.success(f"✅ اكتمل الدمج الشامل (4 أقمار + ArcGIS/QGIS + 3x AI)! ({cnt['s2']} صورة Sentinel-2 + {cnt['aster']} ASTER + {cnt['l8']} Landsat + {cnt['alos']} ALOS).")
             st.dataframe(df, use_container_width=True)
+
             ai_narrative = f"<b>الدراسة الجيولوجية الشاملة بالذكاء الاصطناعي (Quad-Sensor + ArcGIS/QGIS + 3x AI):</b> أظهر الدمج الشامل لبيانات الأقمار الصناعية الأربعة ({cnt['s2']} صورة Sentinel-2، {cnt['aster']} مشهد ASTER، {cnt['l8']} مشهد Landsat-8/9، و {cnt['alos']} مشهد رادار ALOS) مع تحليلات الـ GIS المكانية لمنطقة <b>{stats['name']}</b> وجود <b>{len(vein_polylines)} مساراً خطياً لعروق الكوارتز</b>. تسجل المنطقة متوسط مؤشر كوارتز <b>{round(block_means.get('Quartz_Index',0),2)}</b>، وكبريتيدات <b>{round(block_means.get('Sulfide_Gossan',0),2)}</b>، وكثافة صدوع بنيوية <b>{round(block_means.get('Fault_Density',0),1)}</b>، ومؤشر تجمعات رسوبية بالوديان <b>{round(block_means.get('Placer_Hydrology',0),2)}</b>، مما يؤكد توافر بيئة تمعدن ذهب عروقي ورسوبي مصحوب بالفضة والنحاس."
             if gemini_api_key:
                 try:
                     genai.configure(api_key=gemini_api_key)
                     prompt = f"بصفتك كبير استشاريي الجيولوجيا والتعدين، اكتب تقريراً فنياً شاملاً ومفصلاً باللغة العربية لشركة عبر الجبال للتعدين لتقديمه للهيئة العامة للثروة المعدنية وشركة شلاتين حول ({stats['name']}) بمساحة {stats['area_sqkm']:.2f} كم2 في الصحراء الشرقية بمصر، بناءً على دمج 4 أقمار صناعية وتحليلات ArcGIS/QGIS. المعطيات: {len(vein_polylines)} عرق كوارتز، كوارتز {round(block_means.get('Quartz_Index',0),2)}، كبريتيدات {round(block_means.get('Sulfide_Gossan',0),2)}، نحاس {round(block_means.get('Ferrous_Copper',0),2)}، كثافة صدوع {round(block_means.get('Fault_Density',0),1)}، مؤشر وديان وذهب رسوبي {round(block_means.get('Placer_Hydrology',0),2)}، ارتفاع {round(block_means.get('Elevation',0),1)}م، انحدار {round(block_means.get('Slope',0),1)} درجة."
-                    ai_narrative = genai.GenerativeModel('gemini-2.5-flash').generate_content(prompt).text.replace('\n', '<br>')
-                except Exception:
-                    pass
-
-            st.markdown(ai_narrative, unsafe_allow_html=True)
-
-            def get_thumb_b64(img, vis):
-                try:
-                    url = img.getThumbURL({'region': aoi, 'dimensions': 500, 'format': 'png', **vis})
-                    return base64.b64encode(requests.get(url, timeout=15).content).decode('utf-8')
-                except Exception:
-                    return ""
-
-            plates = [
-                (get_thumb_b64(results["fusion"], LAYER_VIS["🔥 خريطة الدمج الرباعي بالذكاء الاصطناعي (4 أقمار + GIS + AI)"][1]), "لوحة (1): الدمج الرباعي بالذكاء الاصطناعي (Master Fusion)"),
-                (get_thumb_b64(results["ai_clusters"], LAYER_VIS["🤖 تصنيف الصخور بالذكاء الاصطناعي (AI K-Means Clustering)"][1]), "لوحة (2): تصنيف الصخور بالذكاء الاصطناعي (AI K-Means)"),
-                (get_thumb_b64(results["l4_quartz"], LAYER_VIS["4. عروق الكوارتز الحرة (ASTER Thermal Quartz)"][1]), "لوحة (3): عروق الكوارتز الحرة (ASTER Thermal)"),
-                (get_thumb_b64(results["l2_gossan"], LAYER_VIS["2. الغوسان والكبريتيدات (Sentinel-2 Gossan & Sulfides)"][1]), "لوحة (4): الغوسان والكبريتيدات والنحاس والفضة"),
-                (get_thumb_b64(results["l11_fault_dens"], LAYER_VIS["11. كثافة الصدوع وتقاطعاتها (ArcGIS Fault Density)"][1]), "لوحة (5): كثافة الصدوع وتقاطعاتها (ArcGIS Fault Density)"),
-                (get_thumb_b64(results["l12_placer"], LAYER_VIS["12. مجاري الوديان والذهب الرسوبي (QGIS Hydrology & Placer)"][1]), "لوحة (6): مجاري الوديان والذهب الرسوبي (QGIS Hydrology)"),
-                (get_thumb_b64(results["l9_radar"], LAYER_VIS["9. البصمة الرادارية تحت الرمال (ALOS Radar Structure)"][1]), "لوحة (7): البصمة الرادارية تحت الرمال (ALOS Radar)"),
-                (get_thumb_b64(results["l13_slope"], LAYER_VIS["13. الانحدار والوصول الميداني (GIS Slope & Access)"][1]), "لوحة (8): الانحدار والوصول الميداني (GIS Slope)")
-            ]
-            plates_html = "".join([f'<div class="plate"><img src="data:image/png;base64,{b64}"><p><b>{title}</b></p></div>' for b64, title in plates if b64])
-
-            logo_html = f"<img src='data:image/png;base64,{LOGO_B64}' width='130'>" if LOGO_B64 else ""
-            report_date = datetime.now().strftime("%Y-%m-%d")
-            corners_html = "".join([f"<tr><td>{c['الركن']}</td><td>{c['Lat']}</td><td>{c['Lon']}</td><td>{c['UTM_E']}</td><td>{c['UTM_N']}</td></tr>" for c in stats.get("corners", [])])
-
-            master_html = f'<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><style>body{{font-family:Arial;max-width:1050px;margin:auto;padding:20px;line-height:1.65;color:#222;}} h1,h2{{color:#8B6508;}} table{{width:100%;border-collapse:collapse;font-size:11px;margin:12px 0;}} th,td{{border:1px solid #ccc;padding:5px;text-align:center;}} th{{background:#f4e8c1;}} .grid{{display:grid;grid-template-columns:1fr 1fr;gap:15px;margin:15px 0;}} .plate{{border:1px solid #ddd;padding:10px;text-align:center;border-radius:8px;}} .plate img{{max-width:100%;border-radius:5px;}} .ai-box{{background:#fdfbf3;padding:15px;border-right:5px solid #D4AF37;margin:15px 0;}}</style></head><body><div style="text-align:center;border-bottom:3px solid #D4AF37;padding-bottom:15px;">{logo_html}<h1>شركة عبر الجبال للتعدين وسبك ودمغ الذهب</h1><h3>التقرير الجيولوجي الفني الشامل المدمج بالذكاء الاصطناعي (EMRA & Shalateen Standard)</h3><p><b>منطقة الامتياز:</b> {stats["name"]} | <b>التاريخ:</b> {report_date}</p><p><b>الأقمار المحللة (13 طبقة):</b> Sentinel-2 ({cnt["s2"]}) | ASTER ({cnt["aster"]}) | Landsat-8/9 ({cnt["l8"]}) | ALOS Radar ({cnt["alos"]}) + ArcGIS/QGIS</p></div><h2>1. البيانات الهندسية وإحداثيات أركان البلوك</h2><p>المساحة الإجمالية: <b>{stats["area_sqkm"]:.2f} كم²</b> ({stats["area_feddan"]:,.0f} فدان) | المحيط: <b>{stats["perimeter_km"]:.2f} كم</b> | متوسط الارتفاع: <b>{round(block_means.get("Elevation",0),1)} م</b> | متوسط الانحدار: <b>{round(block_means.get("Slope",0),1)}°</b></p><table><tr><th>الركن</th><th>Lat (WGS84)</th><th>Lon (WGS84)</th><th>UTM Easting (36N)</th><th>UTM Northing (36N)</th></tr>{corners_html}</table><h2>2. الدراسة الجيولوجية والتحليل الاستشاري بالذكاء الاصطناعي</h2><div class="ai-box">{ai_narrative}</div><h2>3. الأطلس الفضائي والراداري وتحليلات الـ GIS</h2><div class="grid">{plates_html}</div><h2>4. جدول الإحداثيات الشامل وبرنامج الحفر والخنادق (Top {num_targets} Targets)</h2><table><tr><th>الرمز</th><th>WGS84</th><th>UTM 36N</th><th>المؤشر</th><th>الكوارتز</th><th>الكبريتيدات</th><th>كثافة الصدوع</th><th>الوديان/الرسوبي</th><th>وحدة AI</th><th>الارتفاع/الانحدار</th><th>البرنامج المقترح</th></tr>{report_rows_html}</table></body></html>'
-
-            kml_veins = "".join([f'<Placemark><name>{v["name"]}</name><Style><LineStyle><color>ff0000ff</color><width>3</width></LineStyle></Style><LineString><coordinates>{" ".join([f"{p[1]},{p[0]},0" for p in v["coords"]])}</coordinates></LineString></Placemark>' for v in vein_polylines])
-            kml_full = f'<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://opengis.net"><Document><name>Abbar Al-Jibal - {stats["name"]}</name><Folder><name>1. Quartz Veins</name>{kml_veins}</Folder><Folder><name>2. Proposed Drillholes</name>{kml_drillholes}</Folder><Folder><name>3. Proposed Trenches</name>{kml_trenches}</Folder><Folder><name>4. Rock Chip Samples</name>{kml_samples}</Folder></Document></kml>'
-
-            shp_zip_buf = io.BytesIO()
-            with tempfile.TemporaryDirectory() as tmpdir:
-                gdf_out = gpd.GeoDataFrame(df, geometry=gpd.points_from_xy(df["Lon"], df["Lat"]), crs="EPSG:4326")
-                shp_path = os.path.join(tmpdir, "Abbar_Targets.shp")
-                gdf_out.to_file(shp_path)
-                with zipfile.ZipFile(shp_zip_buf, "w") as zf:
-                    for fn in os.listdir(tmpdir):
-                        zf.write(os.path.join(tmpdir, fn), fn)
-
-            c_dl1, c_dl2, c_dl3, c_dl4 = st.columns(4)
-            c_dl1.download_button("📑 التقرير الشامل (HTML/PDF)", data=master_html.encode('utf-8-sig'), file_name=f"Abbar_Master_Report_{stats['name']}.html", mime="text/html")
-            c_dl2.download_button("🌍 ملف Google Earth (KML)", data=kml_full.encode('utf-8'), file_name=f"Abbar_Exploration_{stats['name']}.kml", mime="application/vnd.google-earth.kml+xml")
-            c_dl3.download_button("🗺️ حزمة ArcGIS / QGIS (SHP)", data=shp_zip_buf.getvalue(), file_name=f"Abbar_GIS_Shapefile_{stats['name']}.zip", mime="application/zip")
-            c_dl4.download_button("📊 جدول الإحداثيات (CSV)", data=df.to_csv(index=False).encode('utf-8-sig'), file_name=f"Abbar_Targets_{stats['name']}.csv", mime="text/csv")
