@@ -28,9 +28,6 @@ except Exception:
     genai_client = None
 
 
-# ==============================================================================
-# 1. إعدادات الصفحة والأسرار والشعار
-# ==============================================================================
 st.set_page_config(
     page_title="عبر الجبال للتعدين | منصة الاستكشاف الذكي",
     page_icon="🛰️",
@@ -140,9 +137,6 @@ if not check_password():
     st.stop()
 
 
-# ==============================================================================
-# 2. تهيئة Google Earth Engine
-# ==============================================================================
 def init_earth_engine(uploaded_json_bytes: bytes | None = None) -> tuple[bool, str]:
     key_dict = None
     if uploaded_json_bytes:
@@ -175,9 +169,6 @@ def init_earth_engine(uploaded_json_bytes: bytes | None = None) -> tuple[bool, s
         return False, f"فشل الاتصال بـ Earth Engine: {e}"
 
 
-# ==============================================================================
-# 3. قراءة البلوكات (PDF / KML / KMZ / إحداثيات) وحساب بياناتها
-# ==============================================================================
 def dms_to_dd(d, m, s):
     return float(d) + float(m) / 60.0 + float(s) / 3600.0
 
@@ -307,7 +298,7 @@ def compute_block_metrics(geom, name: str, meta: dict | None = None) -> dict:
         ).to_crs(epsg=utm_epsg)
         for i, (pw, pu) in enumerate(zip(coords_wgs, gdf_pts_utm.geometry), start=1):
             corners.append(
-                
+                {
                     "الركن": f"P{i}",
                     "Lat": round(pw[1], 6),
                     "Lon": round(pw[0], 6),
@@ -332,24 +323,776 @@ def compute_block_metrics(geom, name: str, meta: dict | None = None) -> dict:
         "meta": meta,
     }
 
+
+def shapely_to_ee_geometry(geom):
+    geo_dict = json.loads(gpd.GeoSeries([geom]).to_json())
+    raw_geom = geo_dict["features"][0]["geometry"]
+
+    def strip_z(c):
+        if isinstance(c, (int, float)):
+            return c
+        if len(c) > 0 and isinstance(c[0], (int, float)):
+            return c[:2]
+        return [strip_z(item) for item in c]
+
+    raw_geom["coordinates"] = strip_z(raw_geom["coordinates"])
+    return ee.Geometry(raw_geom)
+
+
+def fetch_ee_grid_analysis(
+    geom,
+    start_str: str,
+    end_str: str,
+    scenes_limit: int,
+    num_targets: int,
+    sensitivity: float,
+) -> dict:
+    ee_geom = shapely_to_ee_geometry(geom)
+    minx, miny, maxx, maxy = geom.bounds
+
+    s2_col = (
+        ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+        .filterBounds(ee_geom)
+        .filterDate(start_str, end_str)
+        .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 25))
+        .limit(scenes_limit)
+    )
+    s2_count = s2_col.size().getInfo()
+    s2_med = s2_col.median().divide(10000.0)
+
+    s2_iron = s2_med.select("B4").divide(s2_med.select("B2").add(1e-4)).rename("iron")
+    s2_gossan = s2_med.select("B11").divide(s2_med.select("B8").add(1e-4)).rename("gossan")
+    s2_clay = s2_med.select("B11").divide(s2_med.select("B12").add(1e-4)).rename("clay")
+
+    ast_col = (
+        ee.ImageCollection("ASTER/AST_L1T_003")
+        .filterBounds(ee_geom)
+        .limit(max(scenes_limit, 15))
+    )
+    ast_count = ast_col.size().getInfo()
+    ast_med = ast_col.median()
+    ast_bands = ast_med.bandNames().getInfo()
+    if "B13" in ast_bands and "B10" in ast_bands:
+        ast_quartz = ast_med.select("B13").divide(ast_med.select("B10").add(1e-4)).rename("quartz")
+    else:
+        ast_quartz = ee.Image.constant(1.0).rename("quartz")
+
+    s1_col = (
+        ee.ImageCollection("COPERNICUS/S1_GRD")
+        .filterBounds(ee_geom)
+        .filterDate(start_str, end_str)
+        .filter(ee.Filter.eq("instrumentMode", "IW"))
+        .limit(scenes_limit)
+    )
+    s1_count = s1_col.size().getInfo()
+    s1_bands = s1_col.first().bandNames().getInfo() if s1_count > 0 else []
+    if "VV" in s1_bands:
+        s1_sar = s1_col.select("VV").median().rename("sar")
+    else:
+        s1_sar = ee.Image.constant(-12.0).rename("sar")
+
+    l8_col = (
+        ee.ImageCollection("LANDSAT/LC08/C02/T2_L2")
+        .filterBounds(ee_geom)
+        .filterDate(start_str, end_str)
+        .filter(ee.Filter.lt("CLOUD_COVER", 30))
+        .limit(scenes_limit)
+    )
+    l9_col = (
+        ee.ImageCollection("LANDSAT/LC09/C02/T2_L2")
+        .filterBounds(ee_geom)
+        .filterDate(start_str, end_str)
+        .filter(ee.Filter.lt("CLOUD_COVER", 30))
+        .limit(scenes_limit)
+    )
+    l_merged = l8_col.merge(l9_col).limit(scenes_limit)
+    l_count = l_merged.size().getInfo()
+    l_med = l_merged.median()
+    l_bands = l_med.bandNames().getInfo()
+    if "SR_B6" in l_bands and "SR_B7" in l_bands:
+        l_hydro = l_med.select("SR_B6").divide(l_med.select("SR_B7").add(1e-4)).rename("landsat_ratio")
+    else:
+        l_hydro = ee.Image.constant(1.0).rename("landsat_ratio")
+
+    dem = ee.Image("USGS/SRTMGL1_003").select("elevation").rename("dem")
+
+    grid_n = 28
+    lons = np.linspace(minx, maxx, grid_n)
+    lats = np.linspace(miny, maxy, grid_n)
+    lon_grid, lat_grid = np.meshgrid(lons, lats)
+
+    features = []
+    for r_idx in range(grid_n):
+        for c_idx in range(grid_n):
+            pt_lon, pt_lat = float(lon_grid[r_idx, c_idx]), float(lat_grid[r_idx, c_idx])
+            if geom.contains(Point(pt_lon, pt_lat)):
+                features.append(
+                    ee.Feature(
+                        ee.Geometry.Point([pt_lon, pt_lat]),
+                        {"r": r_idx, "c": c_idx, "lon": pt_lon, "lat": pt_lat},
+                    )
+                )
+
+    stacked = (
+        s2_iron.addBands(s2_gossan)
+        .addBands(s2_clay)
+        .addBands(ast_quartz)
+        .addBands(s1_sar)
+        .addBands(l_hydro)
+        .addBands(dem)
+    )
+
+    fc = ee.FeatureCollection(features[:450])
+    sampled = stacked.sampleRegions(collection=fc, scale=30, geometries=False).getInfo()
+
+    rows = []
+    for feat in sampled.get("features", []):
+        props = feat.get("properties", {})
+        if "iron" in props and props["iron"] is not None:
+            rows.append(
                 {
-                    "الركن": f"P{i}",
-                    "Lat": round(pw[1], 6),
-                    "Lon": round(pw[0], 6),
-                    "UTM_E": round(pu.x, 1),
-                    "UTM_N": round(pu.y, 1),
-                    "Zone": f"{utm_zone}{'N' if centroid.y >= 0 else 'S'}",
+                    "r": int(props.get("r", 0)),
+                    "c": int(props.get("c", 0)),
+                    "lon": float(props["lon"]),
+                    "lat": float(props["lat"]),
+                    "iron": float(props.get("iron", 0.0)),
+                    "gossan": float(props.get("gossan", 0.0)),
+                    "clay": float(props.get("clay", 0.0)),
+                    "quartz": float(props.get("quartz", 0.0)),
+                    "sar": float(props.get("sar", -12.0)),
+                    "landsat": float(props.get("landsat_ratio", 1.0)),
+                    "dem": float(props.get("dem", 300.0)),
                 }
             )
 
-    minx, miny, maxx, maxy = geom.bounds
     return {
-        "name": name,
-        "geometry": geom,
-        "area_sqkm": round(area_sqm / 1_000_000.0, 3),
-        "area_feddan": round(area_sqm / 4200.833, 1),
-        "perimeter_km": round(perim_m / 1000.0, 2),
-        "center_lat": round(float(centroid.y), 6),
-        "center_lon": round(float(centroid.x), 6),
-        "utm_zone": f"{utm_zone}{'N' if centroid.y >= 0 else 'S'}",
-        "bounds": (minx, miny, maxx, maxy
+        "mode": "earth_engine",
+        "counts": {
+            "sentinel2": s2_count,
+            "aster": ast_count,
+            "sentinel1": s1_count,
+            "landsat": l_count,
+        },
+        "df": pd.DataFrame(rows),
+    }
+
+
+def generate_synthetic_scientific_grid(geom, num_targets: int, sensitivity: float) -> dict:
+    minx, miny, maxx, maxy = geom.bounds
+    seed_val = int(abs((minx + miny + maxx + maxy) * 10000)) % (2**31 - 1)
+    rng = np.random.default_rng(seed_val)
+
+    grid_n = 28
+    lons = np.linspace(minx, maxx, grid_n)
+    lats = np.linspace(miny, maxy, grid_n)
+    xx, yy = np.meshgrid(lons, lats)
+
+    angle = np.deg2rad(35.0)
+    cx, cy = (minx + maxx) / 2.0, (miny + maxy) / 2.0
+    proj = (xx - cx) * np.cos(angle) + (yy - cy) * np.sin(angle)
+    perp = -(xx - cx) * np.sin(angle) + (yy - cy) * np.cos(angle)
+
+    vein_band_1 = np.exp(-((perp - 0.015 * (maxx - minx)) / max(1e-4, 0.08 * (maxx - minx))) ** 2)
+    vein_band_2 = np.exp(-((perp + 0.02 * (maxx - minx)) / max(1e-4, 0.07 * (maxx - minx))) ** 2)
+    structural_signal = np.clip(vein_band_1 + 0.85 * vein_band_2 + 0.15 * np.sin(proj * 900), 0, 1.2)
+
+    iron = 1.25 + 0.65 * structural_signal + rng.normal(0, 0.12, xx.shape)
+    gossan = 1.05 + 0.55 * vein_band_1 + rng.normal(0, 0.10, xx.shape)
+    clay = 1.10 + 0.60 * structural_signal + rng.normal(0, 0.11, xx.shape)
+    quartz = 0.98 + 0.45 * (vein_band_1 + vein_band_2) + rng.normal(0, 0.08, xx.shape)
+    sar = -13.5 + 5.5 * structural_signal + rng.normal(0, 1.1, xx.shape)
+    landsat = 1.08 + 0.40 * structural_signal + rng.normal(0, 0.09, xx.shape)
+    dem = 320.0 + 140.0 * np.sin((xx - minx) * 350) * np.cos((yy - miny) * 350) + 45.0 * vein_band_1
+
+    rows = []
+    for r_idx in range(grid_n):
+        for c_idx in range(grid_n):
+            pt_lon, pt_lat = float(xx[r_idx, c_idx]), float(yy[r_idx, c_idx])
+            if geom.contains(Point(pt_lon, pt_lat)):
+                rows.append(
+                    {
+                        "r": r_idx,
+                        "c": c_idx,
+                        "lon": pt_lon,
+                        "lat": pt
+def build_kmz_bytes(blocks_info: list[dict], targets_df: pd.DataFrame, veins: list[dict]) -> bytes:
+    kml_parts = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<kml xmlns="http://www.opengis.net/kml/2.2">',
+        "<Document>",
+        f"<name>{escape('عبر الجبال للتعدين - حزمة الاستكشاف الميداني')}</name>",
+        '<Style id="blockStyle"><LineStyle><color>ff37afd4</color><width>3</width></LineStyle><PolyStyle><color>2837afd4</color></PolyStyle></Style>',
+        '<Style id="veinStyle"><LineStyle><color>ff00a5ff</color><width>4</width></LineStyle></Style>',
+        '<Style id="sampleStyle"><IconStyle><color>ff00ffff</color><scale>1.1</scale><Icon><href>http://maps.google.com/mapfiles/kml/paddle/ylw-circle.png</href></Icon></IconStyle></Style>',
+        '<Style id="drillStyle"><IconStyle><color>ff0000ff</color><scale>1.3</scale><Icon><href>http://maps.google.com/mapfiles/kml/paddle/red-stars.png</href></Icon></IconStyle></Style>',
+    ]
+
+    kml_parts.append("<Folder><name>1. حدود البلوكات والأركان</name>")
+    for b in blocks_info:
+        geom = b["geometry"]
+        poly = geom.geoms[0] if geom.geom_type == "MultiPolygon" else geom
+        if hasattr(poly, "exterior"):
+            coord_str = " ".join(f"{x},{y},0" for x, y in poly.exterior.coords)
+            desc = (
+                f"البلوك: {b['name']}<br/>"
+                f"المساحة: {b['area_sqkm']} كم² ({b['area_feddan']} فدان)<br/>"
+                f"المركز: {b['center_lat']}, {b['center_lon']}"
+            )
+            kml_parts.append(
+                f"<Placemark><name>{escape(b['name'])}</name><description><![CDATA[{desc}]]></description>"
+                f"<styleUrl>#blockStyle</styleUrl><Polygon><outerBoundaryIs><LinearRing><coordinates>{coord_str}</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>"
+            )
+        for c in b.get("corners", []):
+            kml_parts.append(
+                f"<Placemark><name>{escape(b['name'] + ' - ' + c['الركن'])}</name>"
+                f"<description>Lat: {c['Lat']}, Lon: {c['Lon']}</description>"
+                f"<Point><coordinates>{c['Lon']},{c['Lat']},0</coordinates></Point></Placemark>"
+            )
+    kml_parts.append("</Folder>")
+
+    kml_parts.append("<Folder><name>2. مسارات العروق المحتملة (Veins)</name>")
+    for v in veins:
+        line_coords = " ".join(f"{lon},{lat},0" for lon, lat in v["coords"])
+        v_desc = (
+            f"مسار عرق: {v['Vein_ID']} | البلوك: {v['البلوك']}<br/>"
+            f"الاتجاه التقريبي: {v['الاتجاه_تقريبي']}<br/>"
+            f"متوسط مؤشر التمعدن: {v['متوسط_التمعدن']}<br/>"
+            f"الأولوية: {v['الأولوية']}"
+        )
+        kml_parts.append(
+            f"<Placemark><name>{escape(v['Vein_ID'] + ' (' + v['البلوك'] + ')')}</name>"
+            f"<description><![CDATA[{v_desc}]]></description>"
+            f"<styleUrl>#veinStyle</styleUrl><LineString><coordinates>{line_coords}</coordinates></LineString></Placemark>"
+        )
+    kml_parts.append("</Folder>")
+
+    kml_parts.append("<Folder><name>3. مواقع الحفر الاستكشافي (Drill Targets)</name>")
+    if targets_df is not None and not targets_df.empty:
+        drills = targets_df[targets_df["النوع"] == "موقع حفر استكشافي"]
+        for _, row in drills.iterrows():
+            d_desc = (
+                f"الهدف: {row['ID']} | البلوك: {row['البلوك']}<br/>"
+                f"درجة التمعدن: {row['درجة_التمعدن']}/100 | الأولوية: {row['الأولوية']}<br/>"
+                f"العمق المقترح: {row['العمق_المقترح_م']} م<br/>"
+                f"Lat: {row['Lat']}, Lon: {row['Lon']}<br/>"
+                f"السبب: {row['السبب']}"
+            )
+            kml_parts.append(
+                f"<Placemark><name>{escape(str(row['ID']) + ' - حفر')}</name>"
+                f"<description><![CDATA[{d_desc}]]></description>"
+                f"<styleUrl>#drillStyle</styleUrl><Point><coordinates>{row['Lon']},{row['Lat']},0</coordinates></Point></Placemark>"
+            )
+    kml_parts.append("</Folder>")
+
+    kml_parts.append("<Folder><name>4. نقاط أخذ العينات (Sampling Points)</name>")
+    if targets_df is not None and not targets_df.empty:
+        samples = targets_df[targets_df["النوع"] == "نقطة أخذ عينات"]
+        for _, row in samples.iterrows():
+            s_desc = (
+                f"نقطة عينة: {row['ID']} | البلوك: {row['البلوك']}<br/>"
+                f"درجة التمعدن: {row['درجة_التمعدن']}/100 | الأولوية: {row['الأولوية']}<br/>"
+                f"Lat: {row['Lat']}, Lon: {row['Lon']}<br/>"
+                f"السبب: {row['السبب']}"
+            )
+            kml_parts.append(
+                f"<Placemark><name>{escape(str(row['ID']) + ' - عينة')}</name>"
+                f"<description><![CDATA[{s_desc}]]></description>"
+                f"<styleUrl>#sampleStyle</styleUrl><Point><coordinates>{row['Lon']},{row['Lat']},0</coordinates></Point></Placemark>"
+            )
+    kml_parts.append("</Folder>")
+
+    kml_parts.append("</Document></kml>")
+    kml_bytes = "\n".join(kml_parts).encode("utf-8")
+
+    kmz_buf = io.BytesIO()
+    with zipfile.ZipFile(kmz_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("doc.kml", kml_bytes)
+    return kmz_buf.getvalue()
+
+
+def build_excel_bytes(blocks_info: list[dict], targets_df: pd.DataFrame, veins_df: pd.DataFrame) -> bytes:
+    out = io.BytesIO()
+    with pd.ExcelWriter(out, engine="openpyxl") as writer:
+        if targets_df is not None and not targets_df.empty:
+            targets_df.to_excel(writer, sheet_name="الأهداف_عينات_وحفر", index=False)
+        if veins_df is not None and not veins_df.empty:
+            veins_df.to_excel(writer, sheet_name="مسارات_العروق", index=False)
+        blk_rows = []
+        for b in blocks_info:
+            blk_rows.append(
+                {
+                    "البلوك": b["name"],
+                    "المساحة_كم2": b["area_sqkm"],
+                    "المساحة_فدان": b["area_feddan"],
+                    "المحيط_كم": b["perimeter_km"],
+                    "المركز_Lat": b["center_lat"],
+                    "المركز_Lon": b["center_lon"],
+                    "نطاق_UTM": b["utm_zone"],
+                }
+            )
+        if blk_rows:
+            pd.DataFrame(blk_rows).to_excel(writer, sheet_name="بيانات_البلوكات", index=False)
+    return out.getvalue()
+
+
+def render_analysis_chart_png(analysis: dict) -> bytes:
+    df = analysis["df"]
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+    fig.patch.set_facecolor("#111317")
+
+    ax1 = axes[0]
+    ax1.set_facecolor("#181B20")
+    ax1.hist(df["score"], bins=12, color="#D4AF37", edgecolor="#2A2F38")
+    ax1.set_title("توزيع مؤشر التمعدن والشذوذ", color="#D4AF37", fontsize=11)
+    ax1.set_xlabel("درجة التمعدن (0 - 100)", color="#E0E0E0")
+    ax1.set_ylabel("عدد النقاط", color="#E0E0E0")
+    ax1.tick_params(colors="#CCCCCC")
+
+    ax2 = axes[1]
+    ax2.set_facecolor("#181B20")
+    metrics_labels = ["Quartz", "Iron", "Gossan", "Clay", "Landsat"]
+    metrics_vals = [
+        float(df["quartz"].mean()),
+        float(df["iron"].mean()),
+        float(df["gossan"].mean()),
+        float(df["clay"].mean()),
+        float(df["landsat"].mean()),
+    ]
+    bars = ax2.bar(metrics_labels, metrics_vals, color=["#F59E0B", "#EF4444", "#F97316", "#38BDF8", "#A78BFA"])
+    ax2.set_title("متوسط المؤشرات الطيفية للأقمار", color="#D4AF37", fontsize=11)
+    ax2.tick_params(colors="#CCCCCC")
+    for bar, val in zip(bars, metrics_vals):
+        ax2.text(bar.get_x() + bar.get_width() / 2, val + 0.02, f"{val:.2f}", ha="center", color="#FFFFFF", fontsize=8)
+
+    plt.tight_layout()
+    buf = io.BytesIO()
+    plt.savefig(buf, format="png", dpi=150, facecolor=fig.get_facecolor())
+    plt.close(fig)
+    return buf.getvalue()
+
+
+def get_gemini_api_key() -> str:
+    return (
+        get_secret("GEMINI_API_KEY")
+        or get_secret("gemini_api_key")
+        or get_secret("GOOGLE_API_KEY")
+        or ""
+    )
+
+
+def generate_ai_geological_report(
+    api_key: str,
+    title_label: str,
+    blocks_summary: list[dict],
+    analyses: list[dict],
+) -> str:
+    payload = {
+        "company": "شركة عبر الجبال للتعدين وسبك ودمغ الذهب",
+        "scope": title_label,
+        "blocks": [
+            {
+                "name": b["name"],
+                "area_sqkm": b["area_sqkm"],
+                "area_feddan": b["area_feddan"],
+                "center": [b["center_lat"], b["center_lon"]],
+            }
+            for b in blocks_summary
+        ],
+        "analyses": [
+            {
+                "block": a["block_name"],
+                "mode": a["mode"],
+                "satellites_scenes": a["counts"],
+                "summary": a["summary"],
+                "top_targets": a["targets_df"].head(8).to_dict(orient="records") if not a["targets_df"].empty else [],
+                "veins": [{k: v for k, v in v.items() if k != "coords"} for v in a["veins"]],
+            }
+            for a in analyses
+        ],
+    }
+
+    if not api_key:
+        lines = [
+            f"# تقرير الاستكشاف التعديني — {title_label}",
+            "**الشركة:** شركة عبر الجبال للتعدين وسبك ودمغ الذهب",
+            f"**تاريخ الإصدار:** {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+            "",
+            "## ملخص النتائج الرقمية",
+        ]
+        for a in analyses:
+            s = a["summary"]
+            lines.append(
+                f"- **البلوك {a['block_name']}:** أعلى درجة تمعدن **{s['max_score']}/100**، المتوسط **{s['mean_score']}**، "
+                f"نسبة الشذوذ المرتفع **{s['high_anomaly_pct']}%**، مسارات العروق المرصودة **{s['vein_count']}**، "
+                f"مواقع الحفر المقترحة **{s['drill_count']}**، ونقاط أخذ العينات **{s['sample_count']}**."
+            )
+        lines.append("")
+        lines.append("> ملاحظة: أدخل مفتاح Gemini AI في الشريط الجانبي للحصول على تفسير جيولوجي تفصيلي مكتوب بالذكاء الاصطناعي.")
+        return "\n".join(lines)
+
+    if genai_client is None:
+        return "⚠️ حزمة `google-genai` غير مثبتة في البيئة الحالية. أضف `google-genai` إلى `requirements.txt`."
+
+    try:
+        client = genai_client.Client(api_key=api_key)
+        prompt = (
+            "أنت كبير جيولوجيي استكشاف الذهب والعروق في شركة عبر الجبال للتعدين وسبك ودمغ الذهب. "
+            "بناءً على البيانات التالية (المجمعة من Sentinel-2 وASTER وSentinel-1 SAR وLandsat 8/9 وتحليل المؤشرات والخطيات والأهداف)، "
+            "اكتب تقريراً جيولوجياً احترافياً منسقاً باللغة العربية يتضمن: "
+            "1) تقييم عام للبلوك أو المقارنة بين البلوكات وترتيب الأفضل. "
+            "2) قراءة المؤشرات الطيفية (الكوارتز/السيليكا، الغوسان، أكاسيد الحديد، المعادن الطينية) والتركيبية/الرادارية ومسارات العروق المحتملة. "
+            "3) خطة عمل ميدانية مرتبة لأخذ العينات ومواقع الحفر الاستكشافي مع توضيح أين نبدأ أولاً.\n\n"
+            + json.dumps(payload, ensure_ascii=False, indent=2)
+        )
+        resp = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=prompt,
+        )
+        return resp.text or "لم يتم إرجاع نص من النموذج."
+    except Exception as e:
+        return f"⚠️ تعذر توليد التقرير من Gemini AI: {e}"
+
+
+col_logo, col_title, col_logout = st.columns([1, 5, 1])
+with col_logo:
+    if LOGO_BYTES:
+        st.image(LOGO_BYTES, width=85)
+with col_title:
+    st.markdown(
+        """
+        <div class="company-banner">
+            <h2 style="margin:0;">🛰️ شركة عبر الجبال للتعدين وسبك ودمغ الذهب</h2>
+            <div style="color:#CCCCCC; font-size:0.9rem;">منصة الاستكشاف التعديني الذكي: 4 أقمار صناعية + تحاليل الطيف والرادار والتضاريس + الذكاء الاصطناعي + تصدير KMZ / Excel / تقرير</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+with col_logout:
+    st.write(f"👤 **{st.session_state.get('current_user', '')}**")
+    if st.button("تسجيل خروج", key="logout_btn"):
+        st.session_state["authenticated"] = False
+        st.rerun()
+
+with st.sidebar:
+    st.header("🔑 1. الاتصال والأقمار الصناعية")
+    ee_json_up = st.file_uploader("رفع مفتاح Google EE (JSON اختياري)", type=["json"])
+    ee_ok, ee_status_msg = init_earth_engine(ee_json_up.getvalue() if ee_json_up else None)
+    if ee_ok:
+        st.success(f"✅ {ee_status_msg}")
+    else:
+        st.warning(f"⚡ وضع التحليل المحلي/الاختباري: {ee_status_msg}")
+
+    st.divider()
+    st.header("📍 2. مصدر البلوكات والمقارنة")
+    default_pdfs = [f for f in os.listdir(".") if os.path.isfile(f) and f.lower().endswith(".pdf")]
+    default_pdf_bytes = None
+    if default_pdfs:
+        with open(default_pdfs[0], "rb") as f:
+            default_pdf_bytes = f.read()
+
+    uploaded_geo = st.file_uploader(
+        "رفع ملف بلوكات إضافي (PDF / KML / KMZ)",
+        type=["pdf", "kml", "kmz"],
+    )
+
+    loaded_blocks: dict[str, dict] = {}
+    if default_pdf_bytes:
+        loaded_blocks.update(parse_blocks_from_pdf(default_pdf_bytes))
+
+    if uploaded_geo is not None:
+        raw_up = uploaded_geo.getvalue()
+        if uploaded_geo.name.lower().endswith(".pdf"):
+            loaded_blocks.update(parse_blocks_from_pdf(raw_up))
+        else:
+            loaded_blocks.update(parse_kml_kmz_bytes(raw_up, uploaded_geo.name))
+
+    if not loaded_blocks:
+        demo_poly = Polygon(
+            [
+                (33.90, 24.90),
+                (33.98, 24.90),
+                (33.98, 24.98),
+                (33.90, 24.98),
+                (33.90, 24.90),
+            ]
+        )
+        loaded_blocks["Demo_Block_01"] = {"name": "Demo_Block_01", "geometry": demo_poly, "meta": {"ore": "gold"}}
+
+    st.caption(f"📦 إجمالي البلوكات المتاحة: **{len(loaded_blocks)}** بلوك")
+
+    if "work_mode" not in st.session_state:
+        st.session_state["work_mode"] = "single"
+
+    b_col1, b_col2 = st.columns(2)
+    with b_col1:
+        if st.button("🗺️ كل البلوكات", use_container_width=True):
+            st.session_state["work_mode"] = "all_blocks"
+    with b_col2:
+        if st.button("⚖️ مقارنة بلوكات", use_container_width=True):
+            st.session_state["work_mode"] = "compare"
+
+    if st.button("🎯 استكشاف بلوك مفرد", use_container_width=True):
+        st.session_state["work_mode"] = "single"
+
+    work_mode = st.session_state["work_mode"]
+    block_names_sorted = sorted(list(loaded_blocks.keys()))
+
+    selected_single_name = None
+    compare_count = 2
+    selected_compare_names: list[str] = []
+
+    if work_mode == "single":
+        search_q = st.text_input("🔎 بحث سريع باسم البلوك:", placeholder="مثال: Fh65 أو Dc69")
+        filtered_names = (
+            [n for n in block_names_sorted if search_q.strip().lower() in n.lower()]
+            if search_q.strip()
+            else block_names_sorted
+        )
+        if not filtered_names:
+            filtered_names = block_names_sorted
+        selected_single_name = st.selectbox("اختر البلوك للاستكشاف:", filtered_names)
+    elif work_mode == "compare":
+        compare_count = st.radio("عدد البلوكات للمقارنة:", [2, 3, 4], horizontal=True)
+        default_picks = block_names_sorted[: min(compare_count, len(block_names_sorted))]
+        selected_compare_names = st.multiselect(
+            f"اختر ({compare_count}) بلوكات للمقارنة:",
+            options=block_names_sorted,
+            default=default_picks,
+            max_selections=compare_count,
+        )
+
+    st.divider()
+    st.header("⚙️ 3. إعدادات الأقمار والتحليل")
+    scenes_per_sat = st.slider("عدد المشاهد لكل قمر:", 4, 25, 10)
+    num_targets = st.slider("عدد الأهداف المطلوبة:", 8, 60, 20)
+    sensitivity = st.slider("حساسية الترشيح (Sensitivity):", 0.4, 1.0, 0.7, 0.05)
+    c_d1, c_d2 = st.columns(2)
+    with c_d1:
+        start_date = st.date_input("من تاريخ", datetime(2024, 1, 1))
+    with c_d2:
+        end_date = st.date_input("إلى تاريخ", datetime(2026, 12, 11))
+
+    gemini_key = st.text_input(
+        "🤖 مفتاح Gemini AI للتقرير:",
+        type="password",
+        value=get_gemini_api_key(),
+    )
+
+
+all_metrics_map = {
+    name: compute_block_metrics(info["geometry"], name, info.get("meta"))
+    for name, info in loaded_blocks.items()
+}
+
+if work_mode == "all_blocks":
+    st.subheader("🗺️ خريطة جميع البلوكات التعدينية")
+    m_all = folium.Map(location=[25.0, 34.0], zoom_start=6, tiles=None)
+    folium.TileLayer(
+        tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        attr="Esri World Imagery",
+        name="صور فضائية (Esri)",
+        overlay=False,
+    ).add_to(m_all)
+    folium.TileLayer("OpenStreetMap", name="خريطة تفصيلية", overlay=False).add_to(m_all)
+
+    fg_blocks = folium.FeatureGroup(name="كل البلوكات")
+    for name, bm in all_metrics_map.items():
+        popup_html = (
+            f"<b>البلوك:</b> {name}<br/>"
+            f"<b>المساحة:</b> {bm['area_sqkm']} كم² ({bm['area_feddan']} فدان)<br/>"
+            f"<b>المركز:</b> {bm['center_lat']}, {bm['center_lon']}"
+        )
+        folium.GeoJson(
+            bm["geometry"].__geo_interface__,
+            name=name,
+            tooltip=f"{name} ({bm['area_sqkm']} كم²)",
+            popup=folium.Popup(popup_html, max_width=260),
+            style_function=lambda _: {
+                "color": "#D4AF37",
+                "weight": 2,
+                "fillColor": "#D4AF37",
+                "fillOpacity": 0.18,
+            },
+        ).add_to(fg_blocks)
+
+    fg_blocks.add_to(m_all)
+    folium.LayerControl().add_to(m_all)
+    st_folium(m_all, width="100%", height=540, key="map_all_blocks")
+
+    st.subheader("📋 جدول البلوكات المحمّلة")
+    tbl_all = pd.DataFrame(
+        [
+            {
+                "البلوك": b["name"],
+                "المساحة_كم2": b["area_sqkm"],
+                "المساحة_فدان": b["area_feddan"],
+                "المحيط_كم": b["perimeter_km"],
+                "Lat": b["center_lat"],
+                "Lon": b["center_lon"],
+                "UTM": b["utm_zone"],
+            }
+            for b in all_metrics_map.values()
+        ]
+    )
+    st.dataframe(tbl_all, use_container_width=True, hide_index=True)
+
+    kmz_all = build_kmz_bytes(list(all_metrics_map.values()), pd.DataFrame(), [])
+    st.download_button(
+        "📥 تحميل كل البلوكات بصيغة KMZ",
+        data=kmz_all,
+        file_name="Abbar_Al_Jibal_All_Blocks.kmz",
+        mime="application/vnd.google-earth.kmz",
+    )
+
+elif work_mode == "compare":
+    st.subheader(f"⚖️ مقارنة ({compare_count}) بلوكات تعدينية")
+    if len(selected_compare_names) < 2:
+        st.info("اختر بلوكين على الأقل من القائمة الجانبية لبدء المقارنة.")
+    else:
+        run_cmp = st.button("🚀 تشغيل تحليل ومقارنة البلوكات المختارة", type="primary")
+        cmp_key = f"cmp_res_{'_'.join(selected_compare_names)}_{scenes_per_sat}_{num_targets}_{sensitivity}"
+        if run_cmp or cmp_key in st.session_state:
+            if run_cmp:
+                with st.spinner("جاري تحليل البلوكات المختارة عبر الأقمار الأربعة ومحرك التمعدن..."):
+                    cmp_analyses = []
+                    for b_name in selected_compare_names:
+                        bm = all_metrics_map[b_name]
+                        res = run_advanced_exploration_analysis(
+                            geom=bm["geometry"],
+                            block_name=b_name,
+                            ee_connected=ee_ok,
+                            start_str=str(start_date),
+                            end_str=str(end_date),
+                            scenes_limit=scenes_per_sat,
+                            num_targets=num_targets,
+                            sensitivity=sensitivity,
+                        )
+                        cmp_analyses.append((bm, res))
+                    st.session_state[cmp_key] = cmp_analyses
+
+            cmp_pairs = st.session_state[cmp_key]
+            palette = ["#EF4444", "#38BDF8", "#22C55E", "#F59E0B"]
+
+            first_bm = cmp_pairs[0][0]
+            m_cmp = folium.Map(location=[first_bm["center_lat"], first_bm["center_lon"]], zoom_start=8, tiles=None)
+            folium.TileLayer(
+                tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+                attr="Esri World Imagery",
+                name="صور فضائية (Esri)",
+                overlay=False,
+            ).add_to(m_cmp)
+
+            cmp_table_rows = []
+            merged_targets = []
+            merged_veins = []
+            all_bounds = []
+
+            for idx, (bm, res) in enumerate(cmp_pairs):
+                col_hex = palette[idx % len(palette)]
+                all_bounds.append(bm["bounds"])
+                folium.GeoJson(
+                    bm["geometry"].__geo_interface__,
+                    name=f"بلوك {bm['name']}",
+                    tooltip=f"{bm['name']} | تمعدن أقصى: {res['summary']['max_score']}",
+                    style_function=lambda _, c=col_hex: {
+                        "color": c,
+                        "weight": 3,
+                        "fillColor": c,
+                        "fillOpacity": 0.16,
+                    },
+                ).add_to(m_cmp)
+
+                for _, trow in res["targets_df"].iterrows():
+                    is_drill = trow["النوع"] == "موقع حفر استكشافي"
+                    folium.CircleMarker(
+                        location=[trow["Lat"], trow["Lon"]],
+                        radius=7 if is_drill else 4,
+                        color=col_hex,
+                        fill=True,
+                        fill_color=col_hex,
+                        fill_opacity=0.85,
+                        tooltip=f"{trow['ID']} ({bm['name']}) - {trow['درجة_التمعدن']}",
+                    ).add_to(m_cmp)
+
+                for v in res["veins"]:
+                    folium.PolyLine(
+                        locations=[(lat, lon) for lon, lat in v["coords"]],
+                        color=col_hex,
+                        weight=3,
+                        dash_array="5,5",
+                        tooltip=f"{v['Vein_ID']} ({bm['name']}) - {v['الاتجاه_تقريبي']}",
+                    ).add_to(m_cmp)
+
+                cmp_table_rows.append(
+                    {
+                        "البلوك": bm["name"],
+                        "المساحة_كم2": bm["area_sqkm"],
+                        "أعلى_درجة_تمعدن": res["summary"]["max_score"],
+                        "متوسط_التمعدن": res["summary"]["mean_score"],
+                        "شذوذ_مرتفع_%": res["summary"]["high_anomaly_pct"],
+                        "مسارات_عروق": res["summary"]["vein_count"],
+                        "مواقع_حفر": res["summary"]["drill_count"],
+                        "نقاط_عينات": res["summary"]["sample_count"],
+                    }
+                )
+                if not res["targets_df"].empty:
+                    merged_targets.append(res["targets_df"])
+                merged_veins.extend(res["veins"])
+
+            if all_bounds:
+                min_x = min(b[0] for b in all_bounds)
+                min_y = min(b[1] for b in all_bounds)
+                max_x = max(b[2] for b in all_bounds)
+                max_y = max(b[3] for b in all_bounds)
+                m_cmp.fit_bounds([[min_y, min_x], [max_y, max_x]])
+
+            folium.LayerControl().add_to(m_cmp)
+            st_folium(m_cmp, width="100%", height=500, key="map_compare_blocks")
+
+            cmp_df = pd.DataFrame(cmp_table_rows).sort_values("أعلى_درجة_تمعدن", ascending=False).reset_index(drop=True)
+            st.subheader("📊 جدول مقارنة البلوكات (مرتب حسب الأعلى تمعدناً)")
+            st.dataframe(cmp_df, use_container_width=True, hide_index=True)
+
+            st.subheader("🤖 تقرير المقارنة والترشيح بالذكاء الاصطناعي")
+            ai_cmp_text = generate_ai_geological_report(
+                api_key=gemini_key,
+                title_label=f"مقارنة {len(cmp_pairs)} بلوكات: {', '.join(selected_compare_names)}",
+                blocks_summary=[p[0] for p in cmp_pairs],
+                analyses=[p[1] for p in cmp_pairs],
+            )
+            st.markdown(ai_cmp_text)
+
+            all_t_df = pd.concat(merged_targets, ignore_index=True) if merged_targets else pd.DataFrame()
+            v_df = pd.DataFrame([{k: v for k, v in v.items() if k != "coords"} for v in merged_veins])
+            d_col1, d_col2, d_col3 = st.columns(3)
+            with d_col1:
+                st.download_button(
+                    "📥 تحميل ملف KMZ للمقارنة",
+                    data=build_kmz_bytes([p[0] for p in cmp_pairs], all_t_df, merged_veins),
+                    file_name="Abbar_Al_Jibal_Comparison.kmz",
+                    mime="application/vnd.google-earth.kmz",
+                    use_container_width=True,
+                )
+            with d_col2:
+                st.download_button(
+                    "📊 تحميل جدول Excel للمقارنة",
+                    data=build_excel_bytes([p[0] for p in cmp_pairs], all_t_df, v_df),
+                    file_name="Abbar_Al_Jibal_Comparison.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                )
+            with d_col3:
+                st.download_button(
+                    "📄 تحميل تقرير المقارنة (MD)",
+                    data=ai_cmp_text.encode("utf-8"),
+                    file_name="Abbar_Al_Jibal_Comparison_Report.md",
+                    mime="text/markdown",
+                    use_container_width=True,
+                )
+
+else:
+    bm = all_metrics_map[selected_single_name]
+    st.subheader(f"🎯 استكشاف البلوك: {bm['name']}")
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("المساحة (
