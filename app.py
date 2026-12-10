@@ -334,7 +334,6 @@ def add_ee_layer(map_obj, ee_image_object, vis_params, name):
     folium.raster_layers.TileLayer(tiles=map_id_dict['tile_fetcher'].url_format, attr='Google Earth Engine', name=name, overlay=True, control=True).add_to(map_obj)
 
 m = folium.Map(location=[center_lat, center_lon], zoom_start=zoom_lvl, tiles="https://arcgisonline.com{z}/{y}/{x}", attr="Esri World Satellite")
-
 results, vein_polylines = None, []
 
 if all_pdf_blocks:
