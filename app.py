@@ -509,22 +509,11 @@ def generate_synthetic_scientific_grid(geom, num_targets: int, sensitivity: floa
         for c_idx in range(grid_n):
             pt_lon, pt_lat = float(xx[r_idx, c_idx]), float(yy[r_idx, c_idx])
             if geom.contains(Point(pt_lon, pt_lat)):
-                                    rows.append(
+                                                        rows.append(
                         {
                             "r": r_idx,
                             "c": c_idx,
                             "lon": pt_lon,
-                            "lat": pt_lat,
-                            "iron": float(iron[r_idx, c_idx]),
-                            "gossan": float(gossan[r_idx, c_idx]),
-                            "clay": float(clay[r_idx, c_idx]),
-                            "quartz": float(quartz[r_idx, c_idx]),
-                            "sar": float(sar[r_idx, c_idx]),
-                            "landsat": float(landsat[r_idx, c_idx]),
-                            "dem": float(dem[r_idx, c_idx]),
-                        }
-                    )
-
                             "lat": pt_lat,
                             "iron": float(iron[r_idx, c_idx]),
                             "gossan": float(gossan[r_idx, c_idx]),
