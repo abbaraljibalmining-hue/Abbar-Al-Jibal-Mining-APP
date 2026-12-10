@@ -420,7 +420,7 @@ if aoi is not None and results is not None:
             if gemini_api_key:
                 try:
                                         prompt = f"بصفتك كبير استشاريي الجيولوجيا والتعدين، اكتب تقريراً فنياً شاملاً ومفصلاً باللغة العربية لشركة عبر الجبال للتعدين لتقديمه للهيئة العامة للثروة المعدنية وشركة شلاتين حول ({stats['name']}) بمساحة {stats['area_sqkm']:.2f} كم2 في الصحراء الشرقية بمصر، بناءً على دمج 4 أقمار صناعية وتحليلات ArcGIS/QGIS. المعطيات: {len(vein_polylines)} عرق كوارتز، كوارتز {round(block_means.get('Quartz_Index',0),2)}، كبريتيدات {round(block_means.get('Sulfide_Gossan',0),2)}، نحاس {round(block_means.get('Ferrous_Copper',0),2)}، كثافة صدوع {round(block_means.get('Fault_Density',0),1)}، مؤشر وديان وذهب رسوبي {round(block_means.get('Placer_Hydrology',0),2)}، ارتفاع {round(block_means.get('Elevation',0),1)}م، انحدار {round(block_means.get('Slope',0),1)} درجة."
-                    ai_narrative = genai.GenerativeModel('gemini-2.5-flash').generate_content(prompt).text.replace('\n', '<br>')
+             ai_narrative = genai.GenerativeModel('gemini-2.5-flash').generate_content(prompt).text.replace('\n', '<br>')
                 except Exception:
                     pass
 
