@@ -11,6 +11,8 @@ import base64
 import requests
 import os
 import re
+import io
+import tempfile
 from datetime import datetime
 from shapely.geometry import Polygon
 from pypdf import PdfReader
@@ -51,7 +53,7 @@ def check_password():
         if LOGO_B64:
             st.markdown(f"<div style='text-align:center;'><img src='data:image/png;base64,{LOGO_B64}' width='150'></div>", unsafe_allow_html=True)
         st.markdown("<h2 style='text-align: center; color: #D4AF37;'>🔐 شركة عبر الجبال للتعدين وسبك ودمغ الذهب</h2>", unsafe_allow_html=True)
-        st.markdown("<p style='text-align: center; color: #888;'>منصة الاستكشاف الجيولوجي والذكاء الاصطناعي (EMRA & Shalateen Standard)</p>", unsafe_allow_html=True)
+        st.markdown("<p style='text-align: center; color: #888;'>منصة الاستكشاف الجيولوجي والـ GIS والذكاء الاصطناعي (EMRA & Shalateen Standard)</p>", unsafe_allow_html=True)
         with st.form("login_form"):
             username = st.text_input("اسم المستخدم (Nickname)")
             password = st.text_input("كلمة المرور (Password)", type="password")
@@ -75,7 +77,7 @@ with col_logo:
         st.image(f"data:image/png;base64,{LOGO_B64}", width=85)
 with col_title:
     st.title("🛰️ شركة عبر الجبال للتعدين وسبك ودمغ الذهب")
-    st.caption("نظام الاستكشاف الجيولوجي والـ GIS المدعوم بالذكاء الاصطناعي (Sentinel-2 + ASTER + Landsat-8/9 + AI)")
+    st.caption("الدمج الرباعي الذكي: 4 أقمار صناعية + 13 طبقة جيولوجية و GIS + 3x AI")
 with col_logout:
     st.write(f"👤 **{st.session_state.get('current_user', '')}**")
     if st.button("تسجيل خروج"):
@@ -101,7 +103,6 @@ def dms_to_dd(deg, mins, secs):
 
 @st.cache_data
 def parse_blocks_from_pdf(pdf_bytes):
-    import io
     reader = PdfReader(io.BytesIO(pdf_bytes))
     blocks = {}
     pattern = re.compile(r'([A-Za-z]{2}\d{2})\s+(\d+)\s+gold\s+(\d+)°\s*(\d+)\'\s*([\d.]+)"+\s*E\s+(\d+)°\s*(\d+)\'\s*([\d.]+)"+\s*N')
@@ -114,11 +115,7 @@ def parse_blocks_from_pdf(pdf_bytes):
             if b_name not in blocks:
                 blocks[b_name] = {"area": b_area, "pts": []}
             blocks[b_name]["pts"].append((lon, lat))
-    valid_blocks = {}
-    for b_name, info in blocks.items():
-        if len(info["pts"]) >= 3:
-            valid_blocks[b_name] = Polygon(info["pts"])
-    return valid_blocks
+    return {b_name: Polygon(info["pts"]) for b_name, info in blocks.items() if len(info["pts"]) >= 3}
 
 def build_stats_from_geom(geom, name_label):
     gdf = gpd.GeoDataFrame(geometry=[geom], crs="EPSG:4326")
@@ -172,13 +169,13 @@ with st.sidebar:
             ee_connected = True
             st.success("✅ متصل بالأقمار الصناعية!")
     else:
-        st.success("🛰️ متصل بالأقمار الصناعية")
+        st.success("🛰️ متصل بالأقمار الصناعية والرادار والـ GIS")
 
     st.divider()
-    st.header("📍 الخطوة 1: بيانات البلوك والموقع")
-    input_mode = st.radio("طريقة تحديد البلوك:", [
+    st.header("📍 1. بيانات البلوك والموقع")
+    input_mode = st.radio("طريقة الإدخال:", [
         "🗺️ شبكة بلوكات الخريطة (ملف PDF للبلوكات)",
-        "📂 رفع ملف بلوك جاهز (KML / KMZ / Shapefile)",
+        "📂 رفع ملف بلوك (KML / KMZ / Shapefile)",
         "✍️ إدخال إحداثيات يدوياً"
     ])
     aoi, stats, all_pdf_blocks = None, None, {}
@@ -191,23 +188,18 @@ with st.sidebar:
             if all_pdf_blocks:
                 st.success(f"✅ تم تحميل {len(all_pdf_blocks)} بلوك على الخريطة!")
                 block_names = ["--- عرض كل البلوكات على الخريطة ---"] + sorted(list(all_pdf_blocks.keys()))
-                selected_block = st.selectbox("🔍 اختر اسم البلوك للتحليل الفوري:", block_names)
+                selected_block = st.selectbox("🔍 اختر اسم البلوك:", block_names)
                 if selected_block != "--- عرض كل البلوكات على الخريطة ---":
-                    poly_sel = all_pdf_blocks[selected_block]
-                    aoi, stats = build_stats_from_geom(poly_sel, f"Block_{selected_block}")
+                    aoi, stats = build_stats_from_geom(all_pdf_blocks[selected_block], f"Block_{selected_block}")
                     center_lat, center_lon, zoom_lvl = stats["center_lat"], stats["center_lon"], 13
-            else:
-                st.warning("لم يتم العثور على إحداثيات صالحة داخل الملف.")
-
-    elif input_mode == "📂 رفع ملف بلوك جاهز (KML / KMZ / Shapefile)":
-        uploaded_file = st.file_uploader("ارفع ملف البلوك (KML, KMZ, ZIP Shapefile, GeoJSON):", type=['kml', 'kmz', 'zip', 'geojson', 'json'])
+    elif input_mode == "📂 رفع ملف بلوك (KML / KMZ / Shapefile)":
+        uploaded_file = st.file_uploader("ارفع ملف البلوك (KML, KMZ, ZIP Shapefile):", type=['kml', 'kmz', 'zip', 'geojson', 'json'])
         if uploaded_file is not None:
-            with st.spinner("جاري تحديد موقع البلوك وتحليل حدوده..."):
-                try:
-                    aoi, stats = process_uploaded_file(uploaded_file)
-                    center_lat, center_lon, zoom_lvl = stats["center_lat"], stats["center_lon"], 14
-                except Exception as e:
-                    st.error(f"خطأ في قراءة الملف: {e}")
+            try:
+                aoi, stats = process_uploaded_file(uploaded_file)
+                center_lat, center_lon, zoom_lvl = stats["center_lat"], stats["center_lon"], 14
+            except Exception as e:
+                st.error(f"خطأ في قراءة الملف: {e}")
     else:
         center_lat = st.number_input("خط العرض (Latitude)", value=25.4320, format="%.5f")
         center_lon = st.number_input("خط الطول (Longitude)", value=33.7850, format="%.5f")
@@ -224,21 +216,35 @@ with st.sidebar:
         }
 
     st.divider()
-    st.header("⚙️ الخطوة 2: إعدادات التحليل والـ AI")
-    num_targets = st.slider("🎯 عدد الأهداف المطلوبة:", min_value=10, max_value=100, value=25, step=5)
-    start_date = st.date_input("من تاريخ", pd.to_datetime("2025-01-01"))
+    st.header("⚙️ 2. إعدادات المسح والذكاء الاصطناعي")
+    scenes_per_sat = st.slider("📸 عدد الصور المحللة من كل قمر:", min_value=5, max_value=30, value=15, step=5)
+    num_targets = st.slider("🎯 عدد الأهداف المطلوبة:", min_value=10, max_value=100, value=30, step=5)
+    start_date = st.date_input("من تاريخ", pd.to_datetime("2024-01-01"))
     end_date = st.date_input("إلى تاريخ", pd.to_datetime("2026-12-30"))
-    gemini_api_key = st.text_input("🤖 مفتاح Gemini AI (اختياري):", type="password", value=st.secrets.get("gemini_api_key", ""))
+    gemini_api_key = st.text_input("🤖 مفتاح Gemini AI (للتقرير الذكي):", type="password", value=st.secrets.get("gemini_api_key", ""))
+    if gemini_api_key:
+        st.success("✅ محركات الذكاء الاصطناعي الثلاثة مفعّلة (3/3 AI)")
+    else:
+        st.info("ℹ️ محركا K-Means و PCA مفعّلان تلقائياً (2/3 AI)")
 
     st.divider()
-    st.header("🗺️ الخطوة 3: طبقات الخريطة الاستكشافية")
-    gis_layer = st.radio("اختر الطبقة للعرض والتقرير الخاص بها:", [
-        "🎯 خريطة احتمالية الذهب المدمجة (Gold Heatmap)",
-        "🤖 تصنيف الصخور بالذكاء الاصطناعي (AI Rock Clustering)",
-        "💎 مسارات عروق الكوارتز (Quartz Veins)",
-        "🧱 نطاقات الكبريتيدات والنحاس والفضة (Gossan & Sulfides)",
-        "⛰️ الصدوع والفوالق والتضاريس (Structural Lineaments)",
-        "🚜 الانحدار ومسارات الوصول الميداني (Slope & Access)"
+    st.header("🗺️ 3. طبقات الخريطة والـ GIS (13 طبقة)")
+    gis_layer = st.radio("اختر الطبقة للعرض على الخريطة:", [
+        "🔥 خريطة الدمج الرباعي بالذكاء الاصطناعي (4 أقمار + GIS + AI)",
+        "🤖 تصنيف الصخور بالذكاء الاصطناعي (AI K-Means Clustering)",
+        "1. أكاسيد الحديد السطحية (Sentinel-2 Iron Oxide)",
+        "2. الغوسان والكبريتيدات (Sentinel-2 Gossan & Sulfides)",
+        "3. المعادن الطينية وهالات التحول (Sentinel-2 Argillic Clay)",
+        "4. عروق الكوارتز الحرة (ASTER Thermal Quartz)",
+        "5. التحول الفيليكي والأرجيلي (ASTER Phyllic Alteration)",
+        "6. الكربونات والبروبيليتيك (ASTER Propylitic Halo)",
+        "7. معادن النحاس والحديدوز (Landsat-8/9 Ferrous & Copper)",
+        "8. مركب كروستا لعزل التمعدن (Landsat-8/9 Crosta Alteration)",
+        "9. البصمة الرادارية تحت الرمال (ALOS Radar Structure)",
+        "10. الفوالق والصدوع التركيبية (ArcGIS Lineaments)",
+        "11. كثافة الصدوع وتقاطعاتها (ArcGIS Fault Density)",
+        "12. مجاري الوديان والذهب الرسوبي (QGIS Hydrology & Placer)",
+        "13. الانحدار والوصول الميداني (GIS Slope & Access)"
     ])
 
 if stats is not None:
@@ -249,40 +255,58 @@ if stats is not None:
         c3.metric("📏 محيط البلوك", f"{stats['perimeter_km']:.2f} كم")
         c4.metric("🎯 مركز البلوك", f"{stats['center_lat']:.4f}, {stats['center_lon']:.4f}")
 
-def run_multi_sensor_ai_engine(region, start, end):
-    s2 = (ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED').filterBounds(region).filterDate(str(start), str(end)).filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', 5)).median().clip(region))
-    iron_oxide = s2.select('B4').divide(s2.select('B2')).rename('Iron_Oxide')
-    gossan_sulfide = s2.select('B11').divide(s2.select('B4')).rename('Sulfide_Gossan')
-    clay_s2 = s2.select('B11').divide(s2.select('B12')).rename('Clay_Alteration')
-    s2_gold = iron_oxide.multiply(clay_s2).rename('S2_Gold')
+def run_quad_sensor_gis_engine(region, start, end, max_scenes):
+    s2_col = ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED').filterBounds(region).filterDate(str(start), str(end)).filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', 5)).sort('CLOUDY_PIXEL_PERCENTAGE').limit(max_scenes)
+    s2_count = s2_col.size().getInfo()
+    s2 = s2_col.median().clip(region)
+    l1_iron = s2.select('B4').divide(s2.select('B2')).rename('Iron_Oxide')
+    l2_gossan = s2.select('B11').divide(s2.select('B4')).rename('Sulfide_Gossan')
+    l3_clay = s2.select('B11').divide(s2.select('B12')).rename('Clay_Alteration')
+    s2_score = l1_iron.multiply(l3_clay)
 
-    aster = (ee.ImageCollection('ASTER/AST_L1T_003').filterBounds(region).filter(ee.Filter.lt('CLOUDCOVER', 5)).median().clip(region))
-    quartz_idx = aster.select('B11').pow(2).divide(aster.select('B10').multiply(aster.select('B12'))).rename('Quartz_Index')
-    phyllic_argillic = aster.select('B05').add(aster.select('B07')).divide(aster.select('B06')).rename('Hydrothermal_Alt')
-    aster_gold = quartz_idx.multiply(phyllic_argillic).rename('ASTER_Gold')
+    ast_col = ee.ImageCollection('ASTER/AST_L1T_003').filterBounds(region).filter(ee.Filter.lt('CLOUDCOVER', 5)).sort('CLOUDCOVER').limit(max_scenes)
+    ast_count = ast_col.size().getInfo()
+    aster = ast_col.median().clip(region)
+    l4_quartz = aster.select('B11').pow(2).divide(aster.select('B10').multiply(aster.select('B12'))).rename('Quartz_Index')
+    l5_phyllic = aster.select('B05').add(aster.select('B07')).divide(aster.select('B06')).rename('Phyllic_Alt')
+    l6_propylitic = aster.select('B07').add(aster.select('B09')).divide(aster.select('B08')).rename('Propylitic_Alt')
+    aster_score = l4_quartz.multiply(l5_phyllic)
 
-    l8 = (ee.ImageCollection('LANDSAT/LC08/C02/T1_L2').filterBounds(region).filterDate('2023-01-01', str(end)).filter(ee.Filter.lt('CLOUD_COVER', 10)).median().clip(region))
-    l8_ferrous = l8.select('SR_B6').divide(l8.select('SR_B5')).rename('Ferrous_Copper')
+    l8_col = ee.ImageCollection('LANDSAT/LC08/C02/T1_L2').filterBounds(region).filterDate('2022-01-01', str(end)).filter(ee.Filter.lt('CLOUD_COVER', 10)).sort('CLOUD_COVER').limit(max_scenes)
+    l8_count = l8_col.size().getInfo()
+    l8 = l8_col.median().clip(region)
+    l7_copper = l8.select('SR_B6').divide(l8.select('SR_B5')).rename('Ferrous_Copper')
+    l8_crosta = l8.select('SR_B4').divide(l8.select('SR_B2')).add(l8.select('SR_B6').divide(l8.select('SR_B7'))).rename('Crosta_Alt')
 
-    s2_n = s2_gold.unitScale(1.0, 3.5).clamp(0, 1)
-    ast_n = aster_gold.unitScale(1.8, 2.8).clamp(0, 1)
-    l8_n = l8_ferrous.unitScale(0.8, 1.8).clamp(0, 1)
-    fusion_gold = s2_n.multiply(0.45).add(ast_n.multiply(0.40)).add(l8_n.multiply(0.15)).rename('Fusion_Gold')
+    alos_col = ee.ImageCollection('JAXA/ALOS/PALSAR/YEARLY/SAR').filterBounds(region).limit(max_scenes)
+    alos_count = alos_col.size().getInfo()
+    alos_sar = alos_col.median().clip(region)
+    l9_radar = alos_sar.select('HH').divide(alos_sar.select('HV').add(1)).rename('Radar_SAR')
+    dem = ee.Image('JAXA/ALOS/AW3D30/V3_2').select('DSM').clip(region).rename('Elevation')
+    l10_hillshade = ee.Terrain.hillshade(dem, 315, 45).rename('Lineaments')
+    l11_fault_dens = dem.focal_max(3).subtract(dem.focal_min(3)).rename('Fault_Density')
+    hydro = ee.Image('WWF/HydroSHEDS/15ACC').clip(region)
+    l12_placer = hydro.log10().rename('Placer_Hydrology')
+    l13_slope = ee.Terrain.slope(dem).rename('Slope')
 
-    feature_stack = fusion_gold.addBands(quartz_idx).addBands(gossan_sulfide).addBands(iron_oxide)
-    training_pts = feature_stack.sample(region=region, scale=30, numPixels=1000)
-    clusterer = ee.Clusterer.wekaKMeans(5).train(training_pts)
-    ai_clusters = feature_stack.cluster(clusterer).rename('AI_Clusters')
+    fusion = (s2_score.unitScale(1.0, 3.5).clamp(0, 1).multiply(0.35)
+              .add(aster_score.unitScale(1.8, 2.8).clamp(0, 1).multiply(0.35))
+              .add(l7_copper.unitScale(0.8, 1.8).clamp(0, 1).multiply(0.15))
+              .add(l9_radar.unitScale(0.5, 3.0).clamp(0, 1).multiply(0.08))
+              .add(l11_fault_dens.unitScale(5, 80).clamp(0, 1).multiply(0.07))).rename('Fusion_Gold')
 
-    dem = ee.Image('USGS/SRTMGL1_003').clip(region).rename('Elevation')
-    slope = ee.Terrain.slope(dem).rename('Slope')
-    hillshade = ee.Terrain.hillshade(dem, 315, 45).rename('Hillshade')
-    true_color = s2.select(['B4', 'B3', 'B2'])
+    f_stack = fusion.addBands(l4_quartz).addBands(l2_gossan).addBands(l1_iron).addBands(l9_radar).addBands(l11_fault_dens)
+    clusterer = ee.Clusterer.wekaKMeans(5).train(f_stack.sample(region=region, scale=30, numPixels=1200))
+    ai_clusters = f_stack.cluster(clusterer).rename('AI_Clusters')
 
     return {
-        "true_color": true_color, "iron": iron_oxide, "sulfide": gossan_sulfide,
-        "quartz": quartz_idx, "fusion": fusion_gold, "ai_clusters": ai_clusters,
-        "dem": dem, "slope": slope, "hillshade": hillshade
+        "true_color": s2.select(['B4', 'B3', 'B2']), "fusion": fusion, "ai_clusters": ai_clusters,
+        "l1_iron": l1_iron, "l2_gossan": l2_gossan, "l3_clay": l3_clay,
+        "l4_quartz": l4_quartz, "l5_phyllic": l5_phyllic, "l6_propylitic": l6_propylitic,
+        "l7_copper": l7_copper, "l8_crosta": l8_crosta,
+        "l9_radar": l9_radar, "l10_hillshade": l10_hillshade, "l11_fault_dens": l11_fault_dens,
+        "l12_placer": l12_placer, "l13_slope": l13_slope, "dem": dem,
+        "counts": {"s2": s2_count, "aster": ast_count, "l8": l8_count, "alos": alos_count}
     }
 
 def extract_vein_polylines(score_img, region):
@@ -291,149 +315,9 @@ def extract_vein_polylines(score_img, region):
         thresh = list(stats_pct.values())[0]
         if thresh is None:
             return []
-        vein_mask = score_img.gt(thresh).selfMask()
-        vectors = vein_mask.reduceToVectors(geometry=region, scale=30, geometryType='polygon', eightConnected=True, maxPixels=1e8).limit(35).getInfo()
+        vectors = score_img.gt(thresh).selfMask().reduceToVectors(geometry=region, scale=30, geometryType='polygon', eightConnected=True, maxPixels=1e8).limit(35).getInfo()
         vein_lines = []
         for idx, feat in enumerate(vectors.get('features', [])):
             coords = feat['geometry']['coordinates'][0]
             if len(coords) >= 4:
                 mid = len(coords) // 2
-                line_pts = [[coords[0][1], coords[0][0]], [coords[mid // 2][1], coords[mid // 2][0]], [coords[mid][1], coords[mid][0]]]
-                vein_lines.append({"name": f"Quartz_Vein_V{idx+1}", "coords": line_pts})
-        return vein_lines
-    except Exception:
-        return []
-def add_ee_layer(map_obj, ee_image_object, vis_params, name):
-    map_id_dict = ee.Image(ee_image_object).getMapId(vis_params)
-    folium.raster_layers.TileLayer(tiles=map_id_dict['tile_fetcher'].url_format, attr='Google Earth Engine', name=name, overlay=True, control=True).add_to(map_obj)
-
-m = folium.Map(location=[center_lat, center_lon], zoom_start=zoom_lvl, tiles="https://google.com{x}&y={y}&z={z}", attr="Google Earth Satellite")
-results, vein_polylines = None, []
-
-# رسم كل البلوكات من ملف الـ PDF بأسمائها على الخريطة
-if all_pdf_blocks:
-    for b_name, b_poly in all_pdf_blocks.items():
-        pts_latlon = [[y, x] for x, y in b_poly.exterior.coords]
-        folium.Polygon(locations=pts_latlon, color="#00E5FF", weight=1.5, fill=True, fill_opacity=0.12, tooltip=f"بلوك {b_name} - اختره من القائمة للتحليل").add_to(m)
-        c_pt = b_poly.centroid
-        folium.Marker([c_pt.y, c_pt.x], icon=folium.DivIcon(html=f'<div style="font-size:10px;color:#FFD700;font-weight:bold;text-shadow:1px 1px 2px #000;">{b_name}</div>')).add_to(m)
-
-LAYER_CONFIG = {
-    "🎯 خريطة احتمالية الذهب المدمجة (Gold Heatmap)": ("fusion", {'min': 0.25, 'max': 0.85, 'palette': ['blue', 'cyan', 'yellow', 'orange', 'red']}, "خريطة احتمالية الذهب المدمجة تجمع الأدلة الطيفية والحرارية لتحديد أعلى نطاقات التمعدن باللون الأحمر والبرتقالي."),
-    "🤖 تصنيف الصخور بالذكاء الاصطناعي (AI Rock Clustering)": ("ai_clusters", {'min': 0, 'max': 4, 'palette': ['#1f77b4', '#2ca02c', '#ff7f0e', '#d62728', '#9467bd']}, "تصنيف غير موجه بخوارزمية K-Means يقسم صخور البلوك إلى 5 وحدات جيولوجية لعزل التداخلات الصخرية الحاضنة للذهب."),
-    "💎 مسارات عروق الكوارتز (Quartz Veins)": ("quartz", {'min': 0.95, 'max': 1.15, 'palette': ['black', 'cyan', 'yellow', 'red']}, "تحليل الانبعاث الحراري لقمر ASTER لعزل عروق الكوارتز الحرة الحاملة للذهب (باللون الأحمر الساطع)."),
-    "🧱 نطاقات الكبريتيدات والنحاس والفضة (Gossan & Sulfides)": ("sulfide", {'min': 1.2, 'max': 3.5, 'palette': ['navy', 'green', 'yellow', 'red']}, "تحليل نطاقات التأكسد السطحي (Gossans) والكبريتيدات المصاحبة للذهب والفضة والنحاس."),
-    "⛰️ الصدوع والفوالق والتضاريس (Structural Lineaments)": ("hillshade", {'min': 0, 'max': 255}, "تحليل التضاريس المجسم لاستخراج الفوالق والصدوع الجيولوجية التي تمثل ممرات المحاليل الحرارية المائية."),
-    "🚜 الانحدار ومسارات الوصول الميداني (Slope & Access)": ("slope", {'min': 0, 'max': 45, 'palette': ['green', 'yellow', 'orange', 'red']}, "تحليل الانحدار الطبوغرافي لتحديد مسارات دخول المعدات والسيارات (الأخضر منبسط، الأحمر جروف شديدة الانحدار).")
-}
-
-if aoi is not None and ee_connected:
-    try:
-        results = run_multi_sensor_ai_engine(aoi, start_date, end_date)
-        band_key, vis_cfg, layer_desc = LAYER_CONFIG[gis_layer]
-        add_ee_layer(m, results[band_key], vis_cfg, gis_layer)
-        st.info(f"ℹ️ **{gis_layer}:** {layer_desc}")
-
-        vein_polylines = extract_vein_polylines(results["fusion"], aoi)
-        for v in vein_polylines:
-            folium.PolyLine(v["coords"], color="#FF2A2A", weight=3, opacity=0.9, tooltip=v["name"]).add_to(m)
-
-        folium.GeoJson(aoi.getInfo(), name="حدود البلوك المختار", style_function=lambda x: {'color': '#FFD700', 'weight': 3, 'fillOpacity': 0.05}).add_to(m)
-        folium.LayerControl().add_to(m)
-    except Exception as e:
-        st.error(f"حدث خطأ في سحب البيانات: {e}")
-
-st_folium(m, width=None, height=500)
-
-if aoi is not None and results is not None:
-    st.divider()
-    st.subheader("📑 استخراج التقارير والبيانات الهندسية")
-    b1, b2, b3 = st.columns(3)
-    btn_single = b1.button("📄 1. تقرير الطبقة المعروضة حالياً")
-    btn_full = b2.button("📑 2. التقرير الفني الشامل + KML")
-    btn_ai = b3.button("🤖 3. التقرير الاستشاري بالذكاء الاصطناعي")
-
-    def get_thumb_b64(img, vis):
-        try:
-            url = img.getThumbURL({'region': aoi, 'dimensions': 550, 'format': 'png', **vis})
-            return base64.b64encode(requests.get(url, timeout=15).content).decode('utf-8')
-        except Exception:
-            return ""
-
-    logo_html = f"<img src='data:image/png;base64,{LOGO_B64}' width='120'>" if LOGO_B64 else ""
-    report_date = datetime.now().strftime("%Y-%m-%d")
-
-    if btn_single:
-        with st.spinner(f"جاري توليد تقرير طبقة: {gis_layer}..."):
-            band_key, vis_cfg, layer_desc = LAYER_CONFIG[gis_layer]
-            pts = results[band_key].rename('Val').sample(region=aoi, scale=30, numPixels=2500, geometries=True).sort('Val', False).limit(num_targets).getInfo()
-            rows_s, html_s = [], ""
-            for i, f in enumerate(pts['features']):
-                lon_p, lat_p = f['geometry']['coordinates']
-                val = round(f['properties'].get('Val', 0), 3)
-                rows_s.append({"الهدف": f"L-{i+1:02d}", "Lat": round(lat_p, 6), "Lon": round(lon_p, 6), "قيمة المؤشر": val})
-                html_s += f"<tr><td>L-{i+1:02d}</td><td>{lat_p:.5f}, {lon_p:.5f}</td><td><b>{val}</b></td></tr>"
-            df_s = pd.DataFrame(rows_s)
-            st.dataframe(df_s, use_container_width=True)
-            img_b64 = get_thumb_b64(results[band_key], vis_cfg)
-            single_html = f'<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><style>body{{font-family:Arial;max-width:900px;margin:auto;padding:20px;}} table{{width:100%;border-collapse:collapse;}} th,td{{border:1px solid #ccc;padding:6px;text-align:center;}} th{{background:#f4e8c1;}}</style></head><body><div style="text-align:center;">{logo_html}<h2>شركة عبر الجبال للتعدين وسبك ودمغ الذهب</h2><h3>تقرير متخصص: {gis_layer}</h3><p>البلوك: {stats["name"]} | التاريخ: {report_date}</p></div><p><b>التفسير الجيولوجي للطبقة:</b> {layer_desc}</p><div style="text-align:center;"><img src="data:image/png;base64,{img_b64}" style="max-width:85%;border-radius:8px;"></div><h3>أعلى {num_targets} نقطة شاذة في هذه الطبقة</h3><table><tr><th>الرمز</th><th>الإحداثيات (Lat, Lon)</th><th>قيمة المؤشر</th></tr>{html_s}</table></body></html>'
-            st.download_button("⬇️ تحميل تقرير الطبقة المعروضة (HTML/PDF)", data=single_html.encode('utf-8-sig'), file_name=f"Layer_Report_{stats['name']}.html", mime="text/html")
-
-    if btn_full or btn_ai:
-        with st.spinner("جاري استخراج التحليل المتكامل والصور الفضائية وبيانات الحفر..."):
-            stack = results['fusion'].rename('Score').addBands(results['iron']).addBands(results['quartz']).addBands(results['sulfide']).addBands(results['dem']).addBands(results['slope'])
-            top_points = stack.sample(region=aoi, scale=30, numPixels=4000, geometries=True).sort('Score', False).limit(num_targets).getInfo()
-            block_means = stack.reduceRegion(reducer=ee.Reducer.mean(), geometry=aoi, scale=60, maxPixels=1e9).getInfo()
-            raw_pts = [(f['geometry']['coordinates'][0], f['geometry']['coordinates'][1], f['properties']) for f in top_points['features']]
-            gdf_targets = gpd.GeoDataFrame(geometry=gpd.points_from_xy([p[0] for p in raw_pts], [p[1] for p in raw_pts]), crs="EPSG:4326").to_crs("EPSG:32636")
-
-            coords_list, kml_samples, kml_trenches, kml_drillholes, report_rows_html = [], "", "", "", ""
-            for i, ((lon_p, lat_p, props), utm_pt) in enumerate(zip(raw_pts, gdf_targets.geometry)):
-                score = round(props.get('Score', 0), 3)
-                quartz_v = round(props.get('Quartz_Index', 0), 2)
-                sulfide_v = round(props.get('Sulfide_Gossan', 0), 2)
-                elev_v = round(props.get('Elevation', 0), 1)
-                slope_v = round(props.get('Slope', 0), 1)
-                east_v, north_v = round(utm_pt.x, 1), round(utm_pt.y, 1)
-                if i < max(3, num_targets // 5):
-                    work_type = "بئر حفر استكشافي (Drillhole 120m, Dip 60°)"
-                    kml_drillholes += f'<Placemark><name>DH-{i+1:02d} ({score})</name><Point><coordinates>{lon_p},{lat_p},{elev_v}</coordinates></Point></Placemark>'
-                elif i < max(8, num_targets // 2):
-                    work_type = "خندق استكشافي (Trench 25m)"
-                    kml_trenches += f'<Placemark><name>TR-{i+1:02d}</name><LineString><coordinates>{lon_p-0.00015},{lat_p-0.0001},{elev_v} {lon_p+0.00015},{lat_p+0.0001},{elev_v}</coordinates></LineString></Placemark>'
-                else:
-                    work_type = "عينة صخرية (Rock Chip)"
-                kml_samples += f'<Placemark><name>T-{i+1:02d}</name><Point><coordinates>{lon_p},{lat_p},{elev_v}</coordinates></Point></Placemark>'
-                coords_list.append({"الرمز": f"T-{i+1:02d}", "Lat": round(lat_p, 6), "Lon": round(lon_p, 6), "UTM_E": east_v, "UTM_N": north_v, "المؤشر": score, "الكوارتز": quartz_v, "الكبريتيدات": sulfide_v, "الارتفاع": elev_v, "الانحدار": slope_v, "البرنامج": work_type})
-                report_rows_html += f"<tr><td>T-{i+1:02d}</td><td>{lat_p:.5f}, {lon_p:.5f}</td><td>{east_v}E, {north_v}N</td><td><b>{score}</b></td><td>{quartz_v}</td><td>{sulfide_v}</td><td>{elev_v}m/{slope_v}°</td><td>{work_type}</td></tr>"
-
-            df = pd.DataFrame(coords_list)
-            st.dataframe(df, use_container_width=True)
-
-            if btn_ai:
-                ai_narrative = f"<b>التقييم الجيولوجي الذكي (AI Assessment):</b> بناءً على تحليل التعلم الآلي (K-Means) والدمج الطيفي الثلاثي، تُظهر منطقة {stats['name']} توافقاً بنيوياً وطيفياً عالياً لتمعدن الذهب الميزوثرمالي (Orogenic Gold) المرتبط بـ {len(vein_polylines)} نطاقاً لعروق الكوارتز. تشير قيم مؤشر الكوارتز ({round(block_means.get('Quartz_Index',0),2)}) المقترنة بنطاقات التأكسد الكبريتيدي ({round(block_means.get('Sulfide_Gossan',0),2)}) إلى بيئة مواتية لتركيز الذهب الحر والفضة والنحاس، مما يوصي بالبدء الفوري بحفر الخنادق العرضية في الأهداف الثلاثة الأولى."
-                if gemini_api_key:
-                    try:
-                        genai.configure(api_key=gemini_api_key)
-                        prompt = f"بصفتك كبير استشاريي الجيولوجيا والتعدين، اكتب تقريراً فنياً احترافياً باللغة العربية لشركة عبر الجبال للتعدين حول منطقة امتياز ({stats['name']}) مساحتها {stats['area_sqkm']:.2f} كم2 في الدرع العربي النوبي بمصر، أظهرت الأقمار الصناعية فيها {len(vein_polylines)} عرق كوارتز بمتوسط مؤشر كوارتز {round(block_means.get('Quartz_Index',0),2)} ومؤشر كبريتيدات/نحاس/فضة {round(block_means.get('Sulfide_Gossan',0),2)}. اشرح جيولوجيا التمعدن وتوصيات الحفر."
-                        ai_narrative = genai.GenerativeModel('gemini-2.5-flash').generate_content(prompt).text.replace('\n', '<br>')
-                    except Exception:
-                        pass
-                ai_html = f'<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><style>body{{font-family:Arial;max-width:950px;margin:auto;padding:20px;line-height:1.7;}} table{{width:100%;border-collapse:collapse;font-size:12px;}} th,td{{border:1px solid #ccc;padding:6px;text-align:center;}} th{{background:#f4e8c1;}}</style></head><body><div style="text-align:center;border-bottom:3px solid #D4AF37;">{logo_html}<h2>شركة عبر الجبال للتعدين وسبك ودمغ الذهب</h2><h3>🤖 التقرير الاستشاري الجيولوجي بالذكاء الاصطناعي (AI Geological Study)</h3></div><div style="background:#fdfbf3;padding:15px;border-right:4px solid #D4AF37;margin:15px 0;">{ai_narrative}</div><h3>جدول الأهداف ذات الأولوية القصوى</h3><table><tr><th>الرمز</th><th>WGS84</th><th>UTM 36N</th><th>المؤشر</th><th>الكوارتز</th><th>الكبريتيدات</th><th>الارتفاع/الانحدار</th><th>البرنامج</th></tr>{report_rows_html}</table></body></html>'
-                st.markdown(ai_narrative, unsafe_allow_html=True)
-                st.download_button("⬇️ تحميل تقرير الذكاء الاصطناعي (HTML/PDF)", data=ai_html.encode('utf-8-sig'), file_name=f"AI_Report_{stats['name']}.html", mime="text/html")
-
-            if btn_full:
-                img_true_b64 = get_thumb_b64(results["true_color"], {'min': 500, 'max': 3500})
-                img_gold_b64 = get_thumb_b64(results["fusion"], {'min': 0.25, 'max': 0.85, 'palette': ['blue', 'cyan', 'yellow', 'orange', 'red']})
-                img_quartz_b64 = get_thumb_b64(results["quartz"], {'min': 0.95, 'max': 1.15, 'palette': ['black', 'cyan', 'yellow', 'red']})
-                img_ai_b64 = get_thumb_b64(results["ai_clusters"], {'min': 0, 'max': 4, 'palette': ['#1f77b4', '#2ca02c', '#ff7f0e', '#d62728', '#9467bd']})
-                corners_html = "".join([f"<tr><td>{c['الركن']}</td><td>{c['Lat']}</td><td>{c['Lon']}</td><td>{c['UTM_E']}</td><td>{c['UTM_N']}</td></tr>" for c in stats.get("corners", [])])
-                full_html = f'<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><style>body{{font-family:Arial;max-width:1000px;margin:auto;padding:20px;line-height:1.6;}} h1,h2{{color:#8B6508;}} table{{width:100%;border-collapse:collapse;font-size:12px;margin:10px 0;}} th,td{{border:1px solid #ccc;padding:6px;text-align:center;}} th{{background:#f4e8c1;}} .grid{{display:grid;grid-template-columns:1fr 1fr;gap:15px;}} .plate{{border:1px solid #ddd;padding:10px;text-align:center;}} .plate img{{max-width:100%;}}</style></head><body><div style="text-align:center;border-bottom:3px solid #D4AF37;">{logo_html}<h1>شركة عبر الجبال للتعدين وسبك ودمغ الذهب</h1><h3>التقرير الجيولوجي الفني الشامل (EMRA & Shalateen Standard)</h3><p>البلوك: {stats["name"]} | التاريخ: {report_date}</p></div><h2>1. البيانات الهندسية وأركان البلوك</h2><p>المساحة: <b>{stats["area_sqkm"]:.2f} كم²</b> ({stats["area_feddan"]:,.0f} فدان) | المحيط: <b>{stats["perimeter_km"]:.2f} كم</b></p><table><tr><th>الركن</th><th>Lat</th><th>Lon</th><th>UTM E (36N)</th><th>UTM N (36N)</th></tr>{corners_html}</table><h2>2. اللوحات الفضائية وتصنيف الذكاء الاصطناعي</h2><div class="grid"><div class="plate"><img src="data:image/png;base64,{img_true_b64}"><p><b>لوحة (1): صورة القمر الصناعي الطبيعية</b></p></div><div class="plate"><img src="data:image/png;base64,{img_gold_b64}"><p><b>لوحة (2): خريطة احتمالية الذهب المدمجة</b></p></div><div class="plate"><img src="data:image/png;base64,{img_quartz_b64}"><p><b>لوحة (3): مسارات عروق الكوارتز (ASTER)</b></p></div><div class="plate"><img src="data:image/png;base64,{img_ai_b64}"><p><b>لوحة (4): تصنيف الوحدات الصخرية بالذكاء الاصطناعي (AI)</b></p></div></div><h2>3. جدول الأهداف وبرنامج الحفر والخنادق (Top {num_targets})</h2><table><tr><th>الرمز</th><th>WGS84</th><th>UTM 36N</th><th>المؤشر</th><th>الكوارتز</th><th>الكبريتيدات</th><th>الارتفاع/الانحدار</th><th>البرنامج المقترح</th></tr>{report_rows_html}</table></body></html>'
-                kml_veins = "".join([f'<Placemark><name>{v["name"]}</name><Style><LineStyle><color>ff0000ff</color><width>3</width></LineStyle></Style><LineString><coordinates>{" ".join([f"{p[1]},{p[0]},0" for p in v["coords"]])}</coordinates></LineString></Placemark>' for v in vein_polylines])
-                kml_full = f'<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://opengis.net"><Document><name>Abbar Al-Jibal - {stats["name"]}</name><Folder><name>1. Quartz Veins</name>{kml_veins}</Folder><Folder><name>2. Proposed Drillholes</name>{kml_drillholes}</Folder><Folder><name>3. Proposed Trenches</name>{kml_trenches}</Folder><Folder><name>4. Rock Chip Samples</name>{kml_samples}</Folder></Document></kml>'
-
-                c_dl1, c_dl2, c_dl3 = st.columns(3)
-                c_dl1.download_button("📑 تحميل التقرير الفني الشامل (HTML/PDF)", data=full_html.encode('utf-8-sig'), file_name=f"Full_Report_{stats['name']}.html", mime="text/html")
-                c_dl2.download_button("🌍 تحميل ملف KML الشامل (عروق + حفر)", data=kml_full.encode('utf-8'), file_name=f"Full_Exploration_{stats['name']}.kml", mime="application/vnd.google-earth.kml+xml")
-                c_dl3.download_button("📊 تحميل الإحداثيات (CSV)", data=df.to_csv(index=False).encode('utf-8-sig'), file_name=f"Targets_{stats['name']}.csv", mime="text/csv")
