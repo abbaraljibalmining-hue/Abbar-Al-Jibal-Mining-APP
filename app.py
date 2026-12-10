@@ -205,4 +205,5 @@ def compute_geometry_metrics(name: str, geom) -> dict:
     }
 
 
-def make_default_sample_blocks() -> list
+def make_default_sample_blocks() -> list:
+
