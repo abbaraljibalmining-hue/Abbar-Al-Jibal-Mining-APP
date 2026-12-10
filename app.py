@@ -307,7 +307,7 @@ def compute_block_metrics(geom, name: str, meta: dict | None = None) -> dict:
         ).to_crs(epsg=utm_epsg)
         for i, (pw, pu) in enumerate(zip(coords_wgs, gdf_pts_utm.geometry), start=1):
             corners.append(
-                {
+                
                     "الركن": f"P{i}",
                     "Lat": round(pw[1], 6),
                     "Lon": round(pw[0], 6),
