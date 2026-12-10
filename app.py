@@ -278,16 +278,19 @@ def run_quad_sensor_gis_engine(region, start, end, max_scenes):
     l7_copper = l8.select('SR_B6').divide(l8.select('SR_B5')).rename('Ferrous_Copper')
     l8_crosta = l8.select('SR_B4').divide(l8.select('SR_B2')).add(l8.select('SR_B6').divide(l8.select('SR_B7'))).rename('Crosta_Alt')
 
-    alos_col = ee.ImageCollection('JAXA/ALOS/PALSAR/YEARLY/SAR').filterBounds(region).limit(max_scenes)
+        alos_col = ee.ImageCollection('JAXA/ALOS/PALSAR/YEARLY/SAR').filterBounds(region).limit(max_scenes)
     alos_count = alos_col.size().getInfo()
-    alos_sar = alos_col.median().clip(region)
-    l9_radar = alos_sar.select('HH').divide(alos_sar.select('HV').add(1)).rename('Radar_SAR')
-    dem = ee.Image('JAXA/ALOS/AW3D30/V3_2').select('DSM').clip(region).rename('Elevation')
+    if alos_count > 0:
+        alos_sar = alos_col.median().clip(region)
+        l9_radar = alos_sar.select('HH').divide(alos_sar.select('HV').add(1)).rename('Radar_SAR')
+    else:
+        l9_radar = ee.Image.constant(1.0).clip(region).rename('Radar_SAR')
+    dem = ee.Image('USGS/SRTMGL1_003').clip(region).rename('Elevation')
     l10_hillshade = ee.Terrain.hillshade(dem, 315, 45).rename('Lineaments')
     l11_fault_dens = dem.focal_max(3).subtract(dem.focal_min(3)).rename('Fault_Density')
-    hydro = ee.Image('WWF/HydroSHEDS/15ACC').clip(region)
-    l12_placer = hydro.log10().rename('Placer_Hydrology')
+    l12_placer = ee.Image('WWF/HydroSHEDS/15ACC').clip(region).unmask(1).log10().rename('Placer_Hydrology')
     l13_slope = ee.Terrain.slope(dem).rename('Slope')
+
 
     fusion = (s2_score.unitScale(1.0, 3.5).clamp(0, 1).multiply(0.35)
               .add(aster_score.unitScale(1.8, 2.8).clamp(0, 1).multiply(0.35))
@@ -331,7 +334,6 @@ def add_ee_layer(map_obj, ee_image_object, vis_params, name):
     folium.raster_layers.TileLayer(tiles=map_id_dict['tile_fetcher'].url_format, attr='Google Earth Engine', name=name, overlay=True, control=True).add_to(map_obj)
 
 m = folium.Map(location=[center_lat, center_lon], zoom_start=zoom_lvl, tiles="https://arcgisonline.com{z}/{y}/{x}", attr="Esri World Satellite")
-folium.TileLayer(tiles="https://arcgisonline.com{z}/{y}/{x}", attr="Labels", name="أسماء المناطق والحدود", overlay=True).add_to(m)
 
 results, vein_polylines = None, []
 
