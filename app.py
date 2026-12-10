@@ -278,7 +278,7 @@ def run_quad_sensor_gis_engine(region, start, end, max_scenes):
     l7_copper = l8.select('SR_B6').divide(l8.select('SR_B5')).rename('Ferrous_Copper')
     l8_crosta = l8.select('SR_B4').divide(l8.select('SR_B2')).add(l8.select('SR_B6').divide(l8.select('SR_B7'))).rename('Crosta_Alt')
 
-        alos_col = ee.ImageCollection('JAXA/ALOS/PALSAR/YEARLY/SAR').filterBounds(region).limit(max_scenes)
+    alos_col = ee.ImageCollection('JAXA/ALOS/PALSAR/YEARLY/SAR').filterBounds(region).limit(max_scenes)
     alos_count = alos_col.size().getInfo()
     if alos_count > 0:
         alos_sar = alos_col.median().clip(region)
