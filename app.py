@@ -1094,5 +1094,173 @@ else:
     bm = all_metrics_map[selected_single_name]
     st.subheader(f"🎯 استكشاف البلوك: {bm['name']}")
 
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("المساحة (
+        m1.metric("المساحة كم2", f"{bm['area_sqkm']}")
+    m2.metric("المساحة فدان", f"{bm['area_feddan']}")
+    m3.metric("المحيط كم", f"{bm['perimeter_km']}")
+    m4.metric("المركز", f"{bm['center_lat']}, {bm['center_lon']}")
+
+    run_single = st.button("🛰️ تنفيذ المسح الرباعي وتحليل العروق والأهداف", type="primary")
+    single_key = f"single_res_{bm['name']}_{scenes_per_sat}_{num_targets}_{sensitivity}_{start_date}_{end_date}"
+
+    if run_single or single_key in st.session_state:
+        if run_single:
+            with st.spinner(f"جاري تحليل البلوك {bm['name']} عبر Sentinel-2 وASTER وSentinel-1 وLandsat..."):
+                st.session_state[single_key] = run_advanced_exploration_analysis(
+                    geom=bm["geometry"],
+                    block_name=bm["name"],
+                    ee_connected=ee_ok,
+                    start_str=str(start_date),
+                    end_str=str(end_date),
+                    scenes_limit=scenes_per_sat,
+                    num_targets=num_targets,
+                    sensitivity=sensitivity,
+                )
+
+        res = st.session_state[single_key]
+        if res["mode"] == "simulation":
+            st.info(
+                "ℹ️ يتم عرض نتائج تحليلية مبنية على هندسة البلوك والتضاريس والخطيات لعدم تفعيل اتصال Google Earth Engine حالياً. "
+                "بمجرد ربط مفتاح Earth Engine سيتحول النظام تلقائياً إلى البيانات الفضائية المباشرة."
+            )
+
+        s = res["summary"]
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("أعلى درجة تمعدن", f"{s['max_score']} / 100")
+        k2.metric("متوسط التمعدن", f"{s['mean_score']}")
+        k3.metric("مسارات عروق محتملة", f"{s['vein_count']}")
+        k4.metric("حفر ({s['drill_count']}) / عينات ({s['sample_count']})", f"{s['drill_count'] + s['sample_count']} هدف")
+
+        m_blk = folium.Map(location=[bm["center_lat"], bm["center_lon"]], zoom_start=12, tiles=None)
+        folium.TileLayer(
+            tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+            attr="Esri World Imagery",
+            name="صور فضائية (Esri)",
+            overlay=False,
+        ).add_to(m_blk)
+
+        folium.GeoJson(
+            bm["geometry"].__geo_interface__,
+            name=f"حدود {bm['name']}",
+            style_function=lambda _: {
+                "color": "#D4AF37",
+                "weight": 3,
+                "fillColor": "#D4AF37",
+                "fillOpacity": 0.08,
+            },
+        ).add_to(m_blk)
+
+        fg_veins = folium.FeatureGroup(name="مسارات العروق المحتملة (Veins)")
+        for v in res["veins"]:
+            folium.PolyLine(
+                locations=[(lat, lon) for lon, lat in v["coords"]],
+                color="#FF8C00",
+                weight=4,
+                tooltip=f"{v['Vein_ID']} | الاتجاه: {v['الاتجاه_تقريبي']}",
+            ).add_to(fg_veins)
+        fg_veins.add_to(m_blk)
+
+        fg_drills = folium.FeatureGroup(name="مواقع الحفر الاستكشافي")
+        fg_samples = folium.FeatureGroup(name="نقاط أخذ العينات")
+        for _, trow in res["targets_df"].iterrows():
+            if trow["النوع"] == "موقع حفر استكشافي":
+                folium.CircleMarker(
+                    location=[trow["Lat"], trow["Lon"]],
+                    radius=8,
+                    color="#FF2A2A",
+                    fill=True,
+                    fill_color="#FF2A2A",
+                    fill_opacity=0.9,
+                    tooltip=f"{trow['ID']} (حفر) | درجة: {trow['درجة_التمعدن']}",
+                    popup=folium.Popup(
+                        f"<b>{trow['ID']} - موقع حفر استكشافي</b><br/>"
+                        f"الدرجة: {trow['درجة_التمعدن']}/100<br/>"
+                        f"العمق المقترح: {trow['العمق_المقترح_م']} م<br/>"
+                        f"Lat: {trow['Lat']}, Lon: {trow['Lon']}",
+                        max_width=250,
+                    ),
+                ).add_to(fg_drills)
+            else:
+                folium.CircleMarker(
+                    location=[trow["Lat"], trow["Lon"]],
+                    radius=5,
+                    color="#FACC15",
+                    fill=True,
+                    fill_color="#FACC15",
+                    fill_opacity=0.9,
+                    tooltip=f"{trow['ID']} (عينة) | درجة: {trow['درجة_التمعدن']}",
+                    popup=folium.Popup(
+                        f"<b>{trow['ID']} - نقطة أخذ عينات</b><br/>"
+                        f"الدرجة: {trow['درجة_التمعدن']}/100<br/>"
+                        f"Lat: {trow['Lat']}, Lon: {trow['Lon']}",
+                        max_width=250,
+                    ),
+                ).add_to(fg_samples)
+
+        fg_drills.add_to(m_blk)
+        fg_samples.add_to(m_blk)
+        folium.LayerControl().add_to(m_blk)
+
+        minx, miny, maxx, maxy = bm["bounds"]
+        m_blk.fit_bounds([[miny, minx], [maxy, maxx]])
+        st_folium(m_blk, width="100%", height=500, key="map_single_block")
+
+        tab1, tab2, tab3, tab4 = st.tabs(
+            ["🎯 الأهداف (عينات وحفر)", "〰️ مسارات العروق", "📈 الرسوم التحليلية", "🤖 التقرير والتصدير"]
+        )
+
+        with tab1:
+            st.dataframe(res["targets_df"], use_container_width=True, hide_index=True)
+
+        veins_clean_df = pd.DataFrame([{k: v for k, v in v.items() if k != "coords"} for v in res["veins"]])
+        with tab2:
+            if not veins_clean_df.empty:
+                st.dataframe(veins_clean_df, use_container_width=True, hide_index=True)
+            else:
+                st.info("لم يتم تكوين مسارات عروق متصلة ضمن نطاق البلوك الحالي.")
+
+        chart_png = render_analysis_chart_png(res)
+        with tab3:
+            st.image(chart_png, use_container_width=True)
+
+        with tab4:
+            report_md = generate_ai_geological_report(
+                api_key=gemini_key,
+                title_label=f"البلوك {bm['name']}",
+                blocks_summary=[bm],
+                analyses=[res],
+            )
+            st.markdown(report_md)
+
+            st.divider()
+            st.subheader("📦 تحميل حزمة الميدان الكاملة")
+            c_ex1, c_ex2, c_ex3 = st.columns(3)
+            with c_ex1:
+                st.download_button(
+                    "🌍 تحميل ملف KMZ (البلوك + العروق + النقاط)",
+                    data=build_kmz_bytes([bm], res["targets_df"], res["veins"]),
+                    file_name=f"Abbar_Al_Jibal_{bm['name']}.kmz",
+                    mime="application/vnd.google-earth.kmz",
+                    use_container_width=True,
+                )
+            with c_ex2:
+                st.download_button(
+                    "📊 تحميل ملف Excel (.xlsx)",
+                    data=build_excel_bytes([bm], res["targets_df"], veins_clean_df),
+                    file_name=f"Abbar_Al_Jibal_{bm['name']}_Targets.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                )
+            with c_ex3:
+                zip_buf = io.BytesIO()
+                with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                    zf.writestr(f"Report_{bm['name']}.md", report_md.encode("utf-8"))
+                    zf.writestr(f"Analysis_Chart_{bm['name']}.png", chart_png)
+                    if LOGO_BYTES and LOGO_NAME:
+                        zf.writestr(LOGO_NAME, LOGO_BYTES)
+                st.download_button(
+                    "📑 تحميل التقرير والرسوم (ZIP)",
+                    data=zip_buf.getvalue(),
+                    file_name=f"Abbar_Al_Jibal_{bm['name']}_Official_Report.zip",
+                    mime="application/zip",
+                    use_container_width=True,
+                )
