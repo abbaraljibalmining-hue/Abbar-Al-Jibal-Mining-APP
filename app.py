@@ -334,12 +334,8 @@ m = folium.Map(location=[center_lat, center_lon], zoom_start=zoom_lvl, tiles="ht
 
 results, vein_polylines = None, []
 
-if all_pdf_blocks:
-    for b_name, b_poly in all_pdf_blocks.items():
-        pts_latlon = [[y, x] for x, y in b_poly.exterior.coords]
-        folium.Polygon(locations=pts_latlon, color="#00E5FF", weight=1.5, fill=True, fill_opacity=0.12, tooltip=f"بلوك {b_name}").add_to(m)
-        c_pt = b_poly.centroid
-        folium.Marker([c_pt.y, c_pt.x], icon=folium.DivIcon(html=f'<div style="font-size:10px;color:#FFD700;font-weight:bold;text-shadow:1px 1px 2px #000;">{b_name}</div>')).add_to(m)
+if all_pdf_blocks and aoi is None:
+    st.info(f"📋 تم تحميل {len(all_pdf_blocks)} بلوك من الـ PDF — اختر اسم البلوك من القائمة الجانبية لعرضه وتحليله فوراً.")
 
 LAYER_VIS = {
     "🔥 خريطة الدمج الرباعي بالذكاء الاصطناعي (4 أقمار + GIS + AI)": ("fusion", {'min': 0.25, 'max': 0.85, 'palette': ['blue', 'cyan', 'yellow', 'orange', 'red']}),
