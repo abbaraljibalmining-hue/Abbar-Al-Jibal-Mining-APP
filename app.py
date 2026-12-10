@@ -419,5 +419,51 @@ if aoi is not None and results is not None:
             ai_narrative = f"<b>الدراسة الجيولوجية الشاملة بالذكاء الاصطناعي (Quad-Sensor + ArcGIS/QGIS + 3x AI):</b> أظهر الدمج الشامل لبيانات الأقمار الصناعية الأربعة ({cnt['s2']} صورة Sentinel-2، {cnt['aster']} مشهد ASTER، {cnt['l8']} مشهد Landsat-8/9، و {cnt['alos']} مشهد رادار ALOS) مع تحليلات الـ GIS المكانية لمنطقة <b>{stats['name']}</b> وجود <b>{len(vein_polylines)} مساراً خطياً لعروق الكوارتز</b>. تسجل المنطقة متوسط مؤشر كوارتز <b>{round(block_means.get('Quartz_Index',0),2)}</b>، وكبريتيدات <b>{round(block_means.get('Sulfide_Gossan',0),2)}</b>، وكثافة صدوع بنيوية <b>{round(block_means.get('Fault_Density',0),1)}</b>، ومؤشر تجمعات رسوبية بالوديان <b>{round(block_means.get('Placer_Hydrology',0),2)}</b>، مما يؤكد توافر بيئة تمعدن ذهب عروقي ورسوبي مصحوب بالفضة والنحاس."
             if gemini_api_key:
                 try:
-                    genai.configure(api_key=gemini_api_key)
-                    prompt = f"بصفتك كبير استشاريي الجيولوجيا والتعدين، اكتب تقريراً فنياً شاملاً ومفصلاً باللغة العربية لشركة عبر الجبال للتعدين لتقديمه للهيئة العامة للثروة المعدنية وشركة شلاتين حول ({stats['name']}) بمساحة {stats['area_sqkm']:.2f} كم2 في الصحراء الشرقية بمصر، بناءً على دمج 4 أقمار صناعية وتحليلات ArcGIS/QGIS. المعطيات: {len(vein_polylines)} عرق كوارتز، كوارتز {round(block_means.get('Quartz_Index',0),2)}، كبريتيدات {round(block_means.get('Sulfide_Gossan',0),2)}، نحاس {round(block_means.get('Ferrous_Copper',0),2)}، كثافة صدوع {round(block_means.get('Fault_Density',0),1)}، مؤشر وديان وذهب رسوبي {round(block_means.get('Placer_Hydrology',0),2)}، ارتفاع {round(block_means.get('Elevation',0),1)}م، انحدار {round(block_means.get('Slope',0),1)} درجة."
+                                        prompt = f"بصفتك كبير استشاريي الجيولوجيا والتعدين، اكتب تقريراً فنياً شاملاً ومفصلاً باللغة العربية لشركة عبر الجبال للتعدين لتقديمه للهيئة العامة للثروة المعدنية وشركة شلاتين حول ({stats['name']}) بمساحة {stats['area_sqkm']:.2f} كم2 في الصحراء الشرقية بمصر، بناءً على دمج 4 أقمار صناعية وتحليلات ArcGIS/QGIS. المعطيات: {len(vein_polylines)} عرق كوارتز، كوارتز {round(block_means.get('Quartz_Index',0),2)}، كبريتيدات {round(block_means.get('Sulfide_Gossan',0),2)}، نحاس {round(block_means.get('Ferrous_Copper',0),2)}، كثافة صدوع {round(block_means.get('Fault_Density',0),1)}، مؤشر وديان وذهب رسوبي {round(block_means.get('Placer_Hydrology',0),2)}، ارتفاع {round(block_means.get('Elevation',0),1)}م، انحدار {round(block_means.get('Slope',0),1)} درجة."
+                    ai_narrative = genai.GenerativeModel('gemini-2.5-flash').generate_content(prompt).text.replace('\n', '<br>')
+                except Exception:
+                    pass
+
+            st.markdown(ai_narrative, unsafe_allow_html=True)
+
+            def get_thumb_b64(img, vis):
+                try:
+                    url = img.getThumbURL({'region': aoi, 'dimensions': 500, 'format': 'png', **vis})
+                    return base64.b64encode(requests.get(url, timeout=15).content).decode('utf-8')
+                except Exception:
+                    return ""
+
+            plates = [
+                (get_thumb_b64(results["fusion"], LAYER_VIS["🔥 خريطة الدمج الرباعي بالذكاء الاصطناعي (4 أقمار + GIS + AI)"][1]), "لوحة (1): الدمج الرباعي بالذكاء الاصطناعي (Master Fusion)"),
+                (get_thumb_b64(results["ai_clusters"], LAYER_VIS["🤖 تصنيف الصخور بالذكاء الاصطناعي (AI K-Means Clustering)"][1]), "لوحة (2): تصنيف الصخور بالذكاء الاصطناعي (AI K-Means)"),
+                (get_thumb_b64(results["l4_quartz"], LAYER_VIS["4. عروق الكوارتز الحرة (ASTER Thermal Quartz)"][1]), "لوحة (3): عروق الكوارتز الحرة (ASTER Thermal)"),
+                (get_thumb_b64(results["l2_gossan"], LAYER_VIS["2. الغوسان والكبريتيدات (Sentinel-2 Gossan & Sulfides)"][1]), "لوحة (4): الغوسان والكبريتيدات والنحاس والفضة"),
+                (get_thumb_b64(results["l11_fault_dens"], LAYER_VIS["11. كثافة الصدوع وتقاطعاتها (ArcGIS Fault Density)"][1]), "لوحة (5): كثافة الصدوع وتقاطعاتها (ArcGIS Fault Density)"),
+                (get_thumb_b64(results["l12_placer"], LAYER_VIS["12. مجاري الوديان والذهب الرسوبي (QGIS Hydrology & Placer)"][1]), "لوحة (6): مجاري الوديان والذهب الرسوبي (QGIS Hydrology)"),
+                (get_thumb_b64(results["l9_radar"], LAYER_VIS["9. البصمة الرادارية تحت الرمال (ALOS Radar Structure)"][1]), "لوحة (7): البصمة الرادارية تحت الرمال (ALOS Radar)"),
+                (get_thumb_b64(results["l13_slope"], LAYER_VIS["13. الانحدار والوصول الميداني (GIS Slope & Access)"][1]), "لوحة (8): الانحدار والوصول الميداني (GIS Slope)")
+            ]
+            plates_html = "".join([f'<div class="plate"><img src="data:image/png;base64,{b64}"><p><b>{title}</b></p></div>' for b64, title in plates if b64])
+            logo_html = f"<img src='data:image/png;base64,{LOGO_B64}' width='130'>" if LOGO_B64 else ""
+            report_date = datetime.now().strftime("%Y-%m-%d")
+            corners_html = "".join([f"<tr><td>{c['الركن']}</td><td>{c['Lat']}</td><td>{c['Lon']}</td><td>{c['UTM_E']}</td><td>{c['UTM_N']}</td></tr>" for c in stats.get("corners", [])])
+
+            master_html = f'<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><style>body{{font-family:Arial;max-width:1050px;margin:auto;padding:20px;line-height:1.65;color:#222;}} h1,h2{{color:#8B6508;}} table{{width:100%;border-collapse:collapse;font-size:11px;margin:12px 0;}} th,td{{border:1px solid #ccc;padding:5px;text-align:center;}} th{{background:#f4e8c1;}} .grid{{display:grid;grid-template-columns:1fr 1fr;gap:15px;margin:15px 0;}} .plate{{border:1px solid #ddd;padding:10px;text-align:center;border-radius:8px;}} .plate img{{max-width:100%;border-radius:5px;}} .ai-box{{background:#fdfbf3;padding:15px;border-right:5px solid #D4AF37;margin:15px 0;}}</style></head><body><div style="text-align:center;border-bottom:3px solid #D4AF37;padding-bottom:15px;">{logo_html}<h1>شركة عبر الجبال للتعدين وسبك ودمغ الذهب</h1><h3>التقرير الجيولوجي الفني الشامل المدمج بالذكاء الاصطناعي (EMRA & Shalateen Standard)</h3><p><b>منطقة الامتياز:</b> {stats["name"]} | <b>التاريخ:</b> {report_date}</p><p><b>الأقمار المحللة (13 طبقة):</b> Sentinel-2 ({cnt["s2"]}) | ASTER ({cnt["aster"]}) | Landsat-8/9 ({cnt["l8"]}) | ALOS Radar ({cnt["alos"]}) + ArcGIS/QGIS</p></div><h2>1. البيانات الهندسية وإحداثيات أركان البلوك</h2><p>المساحة الإجمالية: <b>{stats["area_sqkm"]:.2f} كم²</b> ({stats["area_feddan"]:,.0f} فدان) | المحيط: <b>{stats["perimeter_km"]:.2f} كم</b> | متوسط الارتفاع: <b>{round(block_means.get("Elevation",0),1)} م</b> | متوسط الانحدار: <b>{round(block_means.get("Slope",0),1)}°</b></p><table><tr><th>الركن</th><th>Lat (WGS84)</th><th>Lon (WGS84)</th><th>UTM Easting (36N)</th><th>UTM Northing (36N)</th></tr>{corners_html}</table><h2>2. الدراسة الجيولوجية والتحليل الاستشاري بالذكاء الاصطناعي</h2><div class="ai-box">{ai_narrative}</div><h2>3. الأطلس الفضائي والراداري وتحليلات الـ GIS</h2><div class="grid">{plates_html}</div><h2>4. جدول الإحداثيات الشامل وبرنامج الحفر والخنادق (Top {num_targets} Targets)</h2><table><tr><th>الرمز</th><th>WGS84</th><th>UTM 36N</th><th>المؤشر</th><th>الكوارتز</th><th>الكبريتيدات</th><th>كثافة الصدوع</th><th>الوديان/الرسوبي</th><th>وحدة AI</th><th>الارتفاع/الانحدار</th><th>البرنامج المقترح</th></tr>{report_rows_html}</table></body></html>'
+
+            kml_veins = "".join([f'<Placemark><name>{v["name"]}</name><Style><LineStyle><color>ff0000ff</color><width>3</width></LineStyle></Style><LineString><coordinates>{" ".join([f"{p[1]},{p[0]},0" for p in v["coords"]])}</coordinates></LineString></Placemark>' for v in vein_polylines])
+            kml_full = f'<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://opengis.net"><Document><name>Abbar Al-Jibal - {stats["name"]}</name><Folder><name>1. Quartz Veins</name>{kml_veins}</Folder><Folder><name>2. Proposed Drillholes</name>{kml_drillholes}</Folder><Folder><name>3. Proposed Trenches</name>{kml_trenches}</Folder><Folder><name>4. Rock Chip Samples</name>{kml_samples}</Folder></Document></kml>'
+
+            shp_zip_buf = io.BytesIO()
+            with tempfile.TemporaryDirectory() as tmpdir:
+                gdf_out = gpd.GeoDataFrame(df, geometry=gpd.points_from_xy(df["Lon"], df["Lat"]), crs="EPSG:4326")
+                shp_path = os.path.join(tmpdir, "Abbar_Targets.shp")
+                gdf_out.to_file(shp_path)
+                with zipfile.ZipFile(shp_zip_buf, "w") as zf:
+                    for fn in os.listdir(tmpdir):
+                        zf.write(os.path.join(tmpdir, fn), fn)
+
+            c_dl1, c_dl2, c_dl3, c_dl4 = st.columns(4)
+            c_dl1.download_button("📑 التقرير الشامل (HTML/PDF)", data=master_html.encode('utf-8-sig'), file_name=f"Abbar_Master_Report_{stats['name']}.html", mime="text/html")
+            c_dl2.download_button("🌍 ملف Google Earth (KML)", data=kml_full.encode('utf-8'), file_name=f"Abbar_Exploration_{stats['name']}.kml", mime="application/vnd.google-earth.kml+xml")
+            c_dl3.download_button("🗺️ حزمة ArcGIS / QGIS (SHP)", data=shp_zip_buf.getvalue(), file_name=f"Abbar_GIS_Shapefile_{stats['name']}.zip", mime="application/zip")
+            c_dl4.download_button("📊 جدول الإحداثيات (CSV)", data=df.to_csv(index=False).encode('utf-8-sig'), file_name=f"Abbar_Targets_{stats['name']}.csv", mime="text/csv")
