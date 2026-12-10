@@ -206,4 +206,27 @@ def compute_geometry_metrics(name: str, geom) -> dict:
 
 
 def make_default_sample_blocks() -> list:
+    samples = [
+        (
+            "بلوك_الصحراء_الشرقية_01",
+            Polygon([
+                (33.42, 24.78),
+                (33.54, 24.78),
+                (33.56, 24.87),
+                (33.44, 24.88),
+                (33.42, 24.78),
+            ]),
+        ),
+        (
+            "بلوك_وادي_العلاقي_02",
+            Polygon([
+                (33.18, 22.85),
+                (33.29, 22.85),
+                (33.31, 22.94),
+                (33.20, 22.95),
+                (33.18, 22.85),
+            ]),
+        ),
+    ]
+    return [compute_geometry_metrics(n, g) for n, g in samples]
 
