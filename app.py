@@ -1103,11 +1103,12 @@ elif work_mode == "compare":
 else:
     bm = all_metrics_map[selected_single_name]
     st.subheader(f"🎯 استكشاف البلوك: {bm['name']}")
-
-        m1.metric("المساحة كم2", f"{bm['area_sqkm']}")
+            m1, m2, m3, m4 = st.columns(4)
+    m1.metric("المساحة كم2", f"{bm['area_sqkm']}")
     m2.metric("المساحة فدان", f"{bm['area_feddan']}")
     m3.metric("المحيط كم", f"{bm['perimeter_km']}")
     m4.metric("المركز", f"{bm['center_lat']}, {bm['center_lon']}")
+
 
     run_single = st.button("🛰️ تنفيذ المسح الرباعي وتحليل العروق والأهداف", type="primary")
     single_key = f"single_res_{bm['name']}_{scenes_per_sat}_{num_targets}_{sensitivity}_{start_date}_{end_date}"
