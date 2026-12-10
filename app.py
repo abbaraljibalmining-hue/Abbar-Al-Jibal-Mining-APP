@@ -327,4 +327,29 @@ def compute_block_metrics(geom, name: str, meta: dict | None = None) -> dict:
         "center_lat": round(float(centroid.y), 6),
         "center_lon": round(float(centroid.x), 6),
         "utm_zone": f"{utm_zone}{'N' if centroid.y >= 0 else 'S'}",
+        "bounds": (minx, miny, maxx, maxy),
+        "corners": corners,
+        "meta": meta,
+    }
+
+                {
+                    "الركن": f"P{i}",
+                    "Lat": round(pw[1], 6),
+                    "Lon": round(pw[0], 6),
+                    "UTM_E": round(pu.x, 1),
+                    "UTM_N": round(pu.y, 1),
+                    "Zone": f"{utm_zone}{'N' if centroid.y >= 0 else 'S'}",
+                }
+            )
+
+    minx, miny, maxx, maxy = geom.bounds
+    return {
+        "name": name,
+        "geometry": geom,
+        "area_sqkm": round(area_sqm / 1_000_000.0, 3),
+        "area_feddan": round(area_sqm / 4200.833, 1),
+        "perimeter_km": round(perim_m / 1000.0, 2),
+        "center_lat": round(float(centroid.y), 6),
+        "center_lon": round(float(centroid.x), 6),
+        "utm_zone": f"{utm_zone}{'N' if centroid.y >= 0 else 'S'}",
         "bounds": (minx, miny, maxx, maxy
