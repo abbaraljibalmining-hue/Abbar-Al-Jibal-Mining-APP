@@ -393,3 +393,37 @@ if aoi is not None and results is not None:
 
             def get_thumb_b64(img, vis):
                 try:
+                    url = img.getThumbURL({'region': aoi, 'dimensions': 450, 'format': 'png', **vis})
+                    return base64.b64encode(requests.get(url, timeout=15).content).decode('utf-8')
+                except Exception:
+                    return ""
+
+            plates = [
+                (get_thumb_b64(results["fusion"], LAYER_VIS["🔥 خريطة الدمج الرباعي بالذكاء الاصطناعي (4 أقمار + GIS + AI)"][1]), "لوحة (1): الدمج الرباعي بالذكاء الاصطناعي"),
+                (get_thumb_b64(results["ai_clusters"], LAYER_VIS["🤖 تصنيف الصخور بالذكاء الاصطناعي (AI K-Means Clustering)"][1]), "لوحة (2): تصنيف الصخور بالذكاء الاصطناعي"),
+                (get_thumb_b64(results["l4_quartz"], LAYER_VIS["4. عروق الكوارتز الحرة (ASTER Thermal Quartz)"][1]), "لوحة (3): عروق الكوارتز الحرة (ASTER)"),
+                (get_thumb_b64(results["l2_gossan"], LAYER_VIS["2. الغوسان والكبريتيدات (Sentinel-2 Gossan & Sulfides)"][1]), "لوحة (4): الغوسان والكبريتيدات والنحاس والفضة"),
+                (get_thumb_b64(results["l11_fault_dens"], LAYER_VIS["11. كثافة الصدوع وتقاطعاتها (ArcGIS Fault Density)"][1]), "لوحة (5): كثافة الصدوع وتقاطعاتها (ArcGIS)"),
+                (get_thumb_b64(results["l12_placer"], LAYER_VIS["12. مجاري الوديان والذهب الرسوبي (QGIS Hydrology & Placer)"][1]), "لوحة (6): مجاري الوديان والذهب الرسوبي (QGIS)")
+            ]
+            plates_html = "".join([f'<div class="plate"><img src="data:image/png;base64,{b64}"><p><b>{title}</b></p></div>' for b64, title in plates if b64])
+            logo_html = f"<img src='data:image/png;base64,{LOGO_B64}' width='130'>" if LOGO_B64 else ""
+            corners_html = "".join([f"<tr><td>{c['الركن']}</td><td>{c['Lat']}</td><td>{c['Lon']}</td><td>{c['UTM_E']}</td><td>{c['UTM_N']}</td></tr>" for c in stats.get("corners", [])])
+            master_html = f'<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><style>body{{font-family:Arial;max-width:1050px;margin:auto;padding:20px;line-height:1.6;}} h1,h2{{color:#8B6508;}} table{{width:100%;border-collapse:collapse;font-size:11px;margin:10px 0;}} th,td{{border:1px solid #ccc;padding:5px;text-align:center;}} th{{background:#f4e8c1;}} .grid{{display:grid;grid-template-columns:1fr 1fr;gap:12px;}} .plate{{border:1px solid #ddd;padding:8px;text-align:center;}} .plate img{{max-width:100%;}}</style></head><body><div style="text-align:center;border-bottom:3px solid #D4AF37;">{logo_html}<h1>شركة عبر الجبال للتعدين وسبك ودمغ الذهب</h1><h3>التقرير الجيولوجي الفني الشامل (EMRA & Shalateen Standard)</h3><p><b>البلوك:</b> {stats["name"]} | <b>التاريخ:</b> {datetime.now().strftime("%Y-%m-%d")}</p></div><h2>1. البيانات الهندسية وأركان البلوك</h2><p>المساحة: <b>{stats["area_sqkm"]:.2f} كم²</b> ({stats["area_feddan"]:,.0f} فدان) | المحيط: <b>{stats["perimeter_km"]:.2f} كم</b></p><table><tr><th>الركن</th><th>Lat</th><th>Lon</th><th>UTM E</th><th>UTM N</th></tr>{corners_html}</table><h2>2. الدراسة الجيولوجية بالذكاء الاصطناعي</h2><div>{ai_narrative}</div><h2>3. الأطلس الفضائي وتحليلات الـ GIS</h2><div class="grid">{plates_html}</div><h2>4. جدول الإحداثيات وبرنامج الحفر والخنادق</h2><table><tr><th>الرمز</th><th>WGS84</th><th>UTM 36N</th><th>المؤشر</th><th>الكوارتز</th><th>الكبريتيدات</th><th>الصدوع</th><th>الوديان</th><th>AI</th><th>التضاريس</th><th>البرنامج</th></tr>{report_rows_html}</table></body></html>'
+
+            kml_veins = "".join([f'<Placemark><name>{v["name"]}</name><Style><LineStyle><color>ff0000ff</color><width>3</width></LineStyle></Style><LineString><coordinates>{" ".join([f"{p[1]},{p[0]},0" for p in v["coords"]])}</coordinates></LineString></Placemark>' for v in vein_polylines])
+            kml_full = f'<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://opengis.net"><Document><name>Abbar Al-Jibal - {stats["name"]}</name><Folder><name>1. Quartz Veins</name>{kml_veins}</Folder><Folder><name>2. Proposed Drillholes</name>{kml_drillholes}</Folder><Folder><name>3. Proposed Trenches</name>{kml_trenches}</Folder><Folder><name>4. Rock Chip Samples</name>{kml_samples}</Folder></Document></kml>'
+
+            shp_zip_buf = io.BytesIO()
+            with tempfile.TemporaryDirectory() as tmpdir:
+                gdf_out = gpd.GeoDataFrame(df, geometry=gpd.points_from_xy(df["Lon"], df["Lat"]), crs="EPSG:4326")
+                gdf_out.to_file(os.path.join(tmpdir, "Abbar_Targets.shp"))
+                with zipfile.ZipFile(shp_zip_buf, "w") as zf:
+                    for fn in os.listdir(tmpdir):
+                        zf.write(os.path.join(tmpdir, fn), fn)
+
+            c_dl1, c_dl2, c_dl3, c_dl4 = st.columns(4)
+            c_dl1.download_button("📑 التقرير الشامل (HTML/PDF)", master_html.encode('utf-8-sig'), f"Report_{stats['name']}.html", "text/html")
+            c_dl2.download_button("🌍 ملف Google Earth (KML)", kml_full.encode('utf-8'), f"Exploration_{stats['name']}.kml", "application/vnd.google-earth.kml+xml")
+            c_dl3.download_button("🗺️ حزمة ArcGIS / QGIS (SHP)", shp_zip_buf.getvalue(), f"Shapefile_{stats['name']}.zip", "application/zip")
+            c_dl4.download_button("📊 جدول الإحداثيات (CSV)", df.to_csv(index=False).encode('utf-8-sig'), f"Targets_{stats['name']}.csv", "text/csv")
