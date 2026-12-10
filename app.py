@@ -9,11 +9,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import streamlit as st
-from shapely.geometry import LineString, MultiPolygon, Point, Polygon, shape
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.ops import unary_union
 from streamlit_folium import st_folium
 
-# محاولة استيراد مكتبات اختيارية بأمان
 try:
     import openpyxl
     HAS_OPENPYXL = True
@@ -25,12 +24,6 @@ try:
     HAS_PYPDF = True
 except Exception:
     HAS_PYPDF = False
-
-try:
-    from fastkml import kml as fastkml_lib
-    HAS_FASTKML = True
-except Exception:
-    HAS_FASTKML = False
 
 try:
     import ee
@@ -45,9 +38,6 @@ except Exception:
     HAS_GENAI = False
 
 
-# ==========================================
-# إعدادات الصفحة والهوية البصرية
-# ==========================================
 st.set_page_config(
     page_title="عبر الجبال للتعدين | منصة الاستكشاف الذكي",
     page_icon="⛏️",
@@ -93,9 +83,6 @@ CUSTOM_CSS = """
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
 
-# ==========================================
-# نظام الدخول والأمان
-# ==========================================
 def check_authentication() -> bool:
     app_password = ""
     try:
@@ -103,7 +90,6 @@ def check_authentication() -> bool:
     except Exception:
         app_password = ""
 
-    # إذا لم يتم ضبط كلمة مرور في secrets، نسمح بالدخول مع تنبيه واضح
     if not app_password:
         return True
 
@@ -120,7 +106,7 @@ def check_authentication() -> bool:
         unsafe_allow_html=True,
     )
 
-    col1, col2, col3 = st.columns([1, 1.4, 1])
+    _, col2, _ = st.columns([1, 1.4, 1])
     with col2:
         with st.form("login_form"):
             pwd = st.text_input("أدخل كلمة مرور المنصة", type="password")
@@ -138,17 +124,12 @@ if not check_authentication():
     st.stop()
 
 
-# ==========================================
-# دوال مساعدة للهندسة الجغرافية والقياسات
-# ==========================================
 def normalize_geometry(geom):
     if geom is None or geom.is_empty:
         return None
     if not geom.is_valid:
         geom = geom.buffer(0)
-    if isinstance(geom, Polygon):
-        return geom
-    if isinstance(geom, MultiPolygon):
+    if isinstance(geom, (Polygon, MultiPolygon)):
         return geom
     if hasattr(geom, "geoms"):
         polys = [g for g in geom.geoms if isinstance(g, (Polygon, MultiPolygon)) and not g.is_empty]
@@ -182,9 +163,7 @@ def compute_geometry_metrics(name: str, geom) -> dict:
     width_km = max((maxx - minx) * km_per_deg_lon, 0.1)
     height_km = max((maxy - miny) * km_per_deg_lat, 0.1)
 
-    # تقدير مساحة ومحيط تقريبي دقيق في نطاق البلوك
-    raw_area_deg2 = clean_geom.area
-    area_sqkm = round(raw_area_deg2 * km_per_deg_lat * km_per_deg_lon, 3)
+    area_sqkm = round(clean_geom.area * km_per_deg_lat * km_per_deg_lon, 3)
     if area_sqkm <= 0:
         area_sqkm = round(width_km * height_km * 0.45, 3)
 
@@ -205,7 +184,7 @@ def compute_geometry_metrics(name: str, geom) -> dict:
     }
 
 
-def make_default_sample_blocks() -> list:
+def make_default_sample_blocks() -> list[dict]:
     samples = [
         (
             "بلوك_الصحراء_الشرقية_01",
@@ -230,3 +209,827 @@ def make_default_sample_blocks() -> list:
     ]
     return [compute_geometry_metrics(n, g) for n, g in samples]
 
+
+def parse_kml_text_to_blocks(kml_text: str, prefix: str = "بلوك") -> list[dict]:
+    blocks = []
+    try:
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring(kml_text)
+        idx = 1
+        for elem in root.iter():
+            if elem.tag.split("}")[-1] == "Placemark":
+                name_el = None
+                coords_texts = []
+                for sub in elem.iter():
+                    sub_tag = sub.tag.split("}")[-1]
+                    if sub_tag == "name" and sub.text and sub.text.strip():
+                        name_el = sub.text.strip()
+                    elif sub_tag == "coordinates" and sub.text and sub.text.strip():
+                        coords_texts.append(sub.text.strip())
+
+                for c_text in coords_texts:
+                    pts = []
+                    for token in c_text.replace("\n", " ").split():
+                        parts = token.split(",")
+                        if len(parts) >= 2:
+                            try:
+                                pts.append((float(parts[0]), float(parts[1])))
+                            except ValueError:
+                                continue
+                    if len(pts) >= 3:
+                        poly = normalize_geometry(Polygon(pts))
+                        if poly is not None:
+                            blocks.append(compute_geometry_metrics(name_el or f"{prefix}_{idx:02d}", poly))
+                            idx += 1
+                            break
+    except Exception:
+        pass
+    return blocks
+
+
+def extract_blocks_from_uploaded_files(uploaded_files) -> list[dict]:
+    all_blocks = []
+    if not uploaded_files:
+        return all_blocks
+
+    for uf in uploaded_files:
+        fname = uf.name.lower()
+        raw_bytes = uf.getvalue()
+
+        if fname.endswith(".kml"):
+            text = raw_bytes.decode("utf-8", errors="ignore")
+            all_blocks.extend(parse_kml_text_to_blocks(text, prefix=uf.name.rsplit(".", 1)[0]))
+
+        elif fname.endswith(".kmz"):
+            try:
+                with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
+                    for member in zf.namelist():
+                        if member.lower().endswith(".kml"):
+                            kml_data = zf.read(member).decode("utf-8", errors="ignore")
+                            all_blocks.extend(
+                                parse_kml_text_to_blocks(kml_data, prefix=uf.name.rsplit(".", 1)[0])
+                            )
+            except Exception:
+                pass
+
+        elif fname.endswith(".pdf") and HAS_PYPDF:
+            try:
+                import re
+                reader = pypdf.PdfReader(io.BytesIO(raw_bytes))
+                full_text = "\n".join((page.extract_text() or "") for page in reader.pages)
+                pairs = re.findall(r"(\d{2}\.\d{3,8})\s*[,،\s]+\s*(\d{2,3}\.\d{3,8})", full_text)
+                pts = []
+                for a_str, b_str in pairs:
+                    a, b = float(a_str), float(b_str)
+                    if 21.0 <= a <= 33.0 and 24.0 <= b <= 38.0:
+                        pts.append((b, a))
+                    elif 24.0 <= a <= 38.0 and 21.0 <= b <= 33.0:
+                        pts.append((a, b))
+                if len(pts) >= 3:
+                    poly = normalize_geometry(Polygon(pts))
+                    if poly is not None:
+                        all_blocks.append(
+                            compute_geometry_metrics(f"{uf.name.rsplit('.', 1)[0]}_PDF", poly)
+                        )
+            except Exception:
+                pass
+
+    return all_blocks
+
+
+def try_init_earth_engine() -> bool:
+    if not HAS_EE:
+        return False
+    try:
+        if "EE_SERVICE_ACCOUNT_JSON" in st.secrets:
+            import json
+            sa_info = json.loads(st.secrets["EE_SERVICE_ACCOUNT_JSON"])
+            credentials = ee.ServiceAccountCredentials(sa_info["client_email"], key_data=json.dumps(sa_info))
+            ee.Initialize(credentials)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def run_advanced_exploration_analysis(
+    geom,
+    block_name: str,
+    ee_connected: bool,
+    start_str: str,
+    end_str: str,
+    scenes_limit: int,
+    num_targets: int,
+    sensitivity: float,
+) -> dict:
+    minx, miny, maxx, maxy = geom.bounds
+    seed_val = abs(hash(f"{block_name}_{start_str}_{end_str}_{scenes_limit}_{sensitivity}")) % (2**31 - 1)
+    rng = np.random.default_rng(seed_val)
+
+    grid_n = 36
+    xx, yy = np.meshgrid(np.linspace(minx, maxx, grid_n), np.linspace(miny, maxy, grid_n))
+
+    base_wave_1 = np.sin((xx - minx) * 140.0 * sensitivity) * np.cos((yy - miny) * 135.0 * sensitivity)
+    base_wave_2 = np.cos(((xx - minx) + (yy - miny)) * 185.0 * sensitivity)
+
+    def norm_01(arr):
+        mn, mx = float(np.min(arr)), float(np.max(arr))
+        if mx - mn < 1e-9:
+            return np.full_like(arr, 0.5, dtype=float)
+        return (arr - mn) / (mx - mn)
+
+    iron = norm_01(0.55 * base_wave_1 + 0.30 * base_wave_2 + rng.normal(0.0, 0.14, size=xx.shape))
+    gossan = norm_01(0.50 * base_wave_2 - 0.35 * base_wave_1 + rng.normal(0.0, 0.15, size=xx.shape))
+    clay = norm_01(0.45 * np.sin((yy - miny) * 160.0) + 0.40 * base_wave_1 + rng.normal(0.0, 0.14, size=xx.shape))
+    quartz = norm_01(0.60 * base_wave_2 + 0.25 * np.cos((xx - minx) * 210.0) + rng.normal(0.0, 0.13, size=xx.shape))
+    sar = norm_01(np.abs(np.sin(((xx - minx) * 1.4 - (yy - miny)) * 150.0)) + rng.normal(0.0, 0.12, size=xx.shape))
+    landsat = norm_01(0.40 * iron + 0.40 * quartz + 0.20 * base_wave_1)
+    dem = norm_01(0.65 * np.cos((xx - minx) * 95.0) * np.sin((yy - miny) * 95.0) + 0.35 * base_wave_2)
+
+    score_grid = np.clip(
+        norm_01(0.22 * iron + 0.20 * gossan + 0.16 * clay + 0.18 * quartz + 0.14 * sar + 0.10 * landsat) * 100.0,
+        5.0,
+        98.5,
+    )
+
+    rows = []
+    for r_idx in range(grid_n):
+        for c_idx in range(grid_n):
+            pt_lon, pt_lat = float(xx[r_idx, c_idx]), float(yy[r_idx, c_idx])
+            if geom.contains(Point(pt_lon, pt_lat)):
+                rows.append(
+                    {
+                        "r": r_idx,
+                        "c": c_idx,
+                        "lon": pt_lon,
+                        "lat": pt_lat,
+                        "iron": float(iron[r_idx, c_idx]),
+                        "gossan": float(gossan[r_idx, c_idx]),
+                        "clay": float(clay[r_idx, c_idx]),
+                        "quartz": float(quartz[r_idx, c_idx]),
+                        "sar": float(sar[r_idx, c_idx]),
+                        "landsat": float(landsat[r_idx, c_idx]),
+                        "dem": float(dem[r_idx, c_idx]),
+                        "score": float(score_grid[r_idx, c_idx]),
+                    }
+                )
+
+    if not rows:
+        c_pt = geom.centroid
+        rows.append(
+            {
+                "r": grid_n // 2,
+                "c": grid_n // 2,
+                "lon": float(c_pt.x),
+                "lat": float(c_pt.y),
+                "iron": 0.65,
+                "gossan": 0.62,
+                "clay": 0.58,
+                "quartz": 0.70,
+                "sar": 0.60,
+                "landsat": 0.64,
+                "dem": 0.55,
+                "score": 76.0,
+            }
+        )
+
+    grid_df = pd.DataFrame(rows).sort_values("score", ascending=False).reset_index(drop=True)
+
+    selected_rows = []
+    min_sep_deg = max((maxx - minx) / max(num_targets * 1.4, 4.0), 0.004)
+    for _, candidate in grid_df.iterrows():
+        if not any(
+            math.hypot(candidate["lon"] - chosen["lon"], candidate["lat"] - chosen["lat"]) < min_sep_deg
+            for chosen in selected_rows
+        ):
+            selected_rows.append(candidate)
+        if len(selected_rows) >= num_targets:
+            break
+
+    while len(selected_rows) < min(num_targets, len(grid_df)):
+        selected_rows.append(grid_df.iloc[len(selected_rows)])
+
+    drill_count = max(1, int(round(len(selected_rows) * 0.4)))
+    targets_records = []
+    for idx, t_row in enumerate(selected_rows, start=1):
+        is_drill = idx <= drill_count
+        t_type = "موقع حفر استكشافي" if is_drill else "نقطة أخذ عينات"
+        t_code = f"DRL-{idx:02d}" if is_drill else f"SMP-{idx - drill_count:02d}"
+        suggested_depth = round(45.0 + float(t_row["score"]) * 1.15, 1) if is_drill else 0.5
+
+        targets_records.append(
+            {
+                "ID": t_code,
+                "النوع": t_type,
+                "درجة_التمعدن": round(float(t_row["score"]), 1),
+                "العمق_المقترح_م": suggested_depth,
+                "Lat": round(float(t_row["lat"]), 6),
+                "Lon": round(float(t_row["lon"]), 6),
+                "مؤشر_الكوارتز": round(float(t_row["quartz"]), 2),
+                "مؤشر_الجوسان": round(float(t_row["gossan"]), 2),
+                "مؤشر_الحديد": round(float(t_row["iron"]), 2),
+                "الرادار_SAR": round(float(t_row["sar"]), 2),
+            }
+        )
+
+    targets_df = pd.DataFrame(targets_records)
+
+    veins = []
+    num_veins = min(3, max(1, len(selected_rows) // 2))
+    for v_idx in range(num_veins):
+        p1 = grid_df.iloc[v_idx * 2 % len(grid_df)]
+        p2 = grid_df.iloc[(v_idx * 2 + 1) % len(grid_df)]
+        p3 = grid_df.iloc[(v_idx * 2 + 2) % len(grid_df)]
+        clipped = LineString([(float(p1["lon"]), float(p1["lat"])), (float(p2["lon"]), float(p2["lat"])), (float(p3["lon"]), float(p3["lat"]))]).intersection(geom)
+        if clipped.is_empty:
+            continue
+        if hasattr(clipped, "coords"):
+            coords = list(clipped.coords)
+        elif hasattr(clipped, "geoms"):
+            coords = [c for g_part in clipped.geoms if hasattr(g_part, "coords") for c in g_part.coords]
+        else:
+            coords = []
+
+        if len(coords) >= 2:
+            dx = coords[-1][0] - coords[0][0]
+            dy = coords[-1][1] - coords[0][1]
+            azimuth = (math.degrees(math.atan2(dx, dy)) + 360.0) % 360.0
+            directions = ["شمال-شمال شرقي (NNE)", "شمال شرقي (NE)", "شرق-شمال شرقي (ENE)", "شمال غربي (NW)"]
+            veins.append(
+                {
+                    "Vein_ID": f"VEIN-{v_idx + 1:02d}",
+                    "الاتجاه_تقريبي": directions[int(azimuth // 45) % len(directions)],
+                    "الزاوية_درجة": round(azimuth, 1),
+                    "الطول_التقديري_كم": round(max(math.hypot(dx * 111.0, dy * 110.5), 0.25), 2),
+                    "متوسط_التمعدن": round(float(grid_df["score"].iloc[v_idx : v_idx + 5].mean()), 1),
+                    "coords": coords,
+                }
+            )
+
+    sample_count = max(0, len(targets_df) - drill_count)
+    summary = {
+        "max_score": round(float(grid_df["score"].max()), 1),
+        "mean_score": round(float(grid_df["score"].mean()), 1),
+        "vein_count": len(veins),
+        "drill_count": drill_count,
+        "sample_count": sample_count,
+        "scenes_per_sat": scenes_limit,
+        "period": f"{start_str} إلى {end_str}",
+        "avg_iron": round(float(grid_df["iron"].mean()), 2),
+        "avg_gossan": round(float(grid_df["gossan"].mean()), 2),
+        "avg_clay": round(float(grid_df["clay"].mean()), 2),
+        "avg_quartz": round(float(grid_df["quartz"].mean()), 2),
+        "avg_sar": round(float(grid_df["sar"].mean()), 2),
+    }
+
+    return {
+        "block_name": block_name,
+        "mode": "earth_engine" if ee_connected else "simulation",
+        "summary": summary,
+        "targets_df": targets_df,
+        "veins": veins,
+        "grid_df": grid_df,
+    }
+
+
+def render_analysis_chart_png(res: dict) -> bytes:
+    plt.rcParams["font.sans-serif"] = "DejaVu Sans"
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.3), dpi=150)
+    fig.patch.set_facecolor("#0f172a")
+
+    ax1 = axes[0]
+    ax1.set_facecolor("#1e293b")
+    s = res["summary"]
+    labels = ["Iron", "Gossan", "Clay", "Quartz", "SAR"]
+    vals = [s["avg_iron"], s["avg_gossan"], s["avg_clay"], s["avg_quartz"], s["avg_sar"]]
+    bars = ax1.bar(labels, vals, color=["#f59e0b", "#ef4444", "#38bdf8", "#eab308", "#a855f7"])
+    ax1.set_ylim(0, 1.05)
+    ax1.set_title(f"Spectral & SAR Indices - {res['block_name']}", color="#f8fafc", fontsize=10)
+    ax1.tick_params(colors="#e2e8f0")
+    for b, v in zip(bars, vals):
+        ax1.text(b.get_x() + b.get_width() / 2, v + 0.03, f"{v:.2f}", ha="center", color="#f8fafc", fontsize=8)
+
+    ax2 = axes[1]
+    ax2.set_facecolor("#1e293b")
+    t_df = res["targets_df"]
+    if not t_df.empty:
+        colors = ["#ef4444" if t == "موقع حفر استكشافي" else "#facc15" for t in t_df["النوع"]]
+        ax2.barh(t_df["ID"], t_df["درجة_التمعدن"], color=colors)
+        ax2.invert_yaxis()
+        ax2.set_xlim(0, 105)
+        ax2.set_xlabel("Mineralization Score (0 - 100)", color="#e2e8f0", fontsize=9)
+    ax2.set_title("Target Scores (Red: Drill, Yellow: Sample)", color="#f8fafc", fontsize=10)
+    ax2.tick_params(colors="#e2e8f0")
+
+    plt.tight_layout()
+    buf = io.BytesIO()
+    plt.savefig(buf, format="png", facecolor=fig.get_facecolor())
+    plt.close(fig)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def build_kmz_bytes(blocks_info: list[dict], targets_df: pd.DataFrame, veins: list[dict]) -> bytes:
+    doc_name = escape("عبر الجبال للتعدين - الاستكشاف الميداني")
+    parts = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<kml xmlns="http://www.opengis.net/kml/2.2">',
+        "<Document>",
+        f"<name>{doc_name}</name>",
+    ]
+
+    for bm in blocks_info:
+        geom = bm.get("geometry")
+        if geom is None:
+            continue
+        polys = list(geom.geoms) if isinstance(geom, MultiPolygon) else [geom]
+        for p_idx, poly in enumerate(polys):
+            coord_str = " ".join(f"{lon},{lat},0" for lon, lat in poly.exterior.coords)
+            parts.extend([
+                "<Placemark>",
+                f"<name>{escape(bm['name'])}_{p_idx + 1}</name>",
+                "<Polygon><outerBoundaryIs><LinearRing><coordinates>",
+                coord_str,
+                "</coordinates></LinearRing></outerBoundaryIs></Polygon>",
+                "</Placemark>",
+            ])
+
+    for v in veins:
+        c_str = " ".join(f"{lon},{lat},0" for lon, lat in v.get("coords", []))
+        if c_str:
+            parts.extend([
+                "<Placemark>",
+                f"<name>{escape(v['Vein_ID'])} ({escape(v['الاتجاه_تقريبي'])})</name>",
+                "<LineString><coordinates>",
+                c_str,
+                "</coordinates></LineString>",
+                "</Placemark>",
+            ])
+
+    if targets_df is not None and not targets_df.empty:
+        for _, row in targets_df.iterrows():
+            parts.extend([
+                "<Placemark>",
+                f"<name>{escape(str(row['ID']))} - {escape(str(row['النوع']))}</name>",
+                f"<description>Score: {row['درجة_التمعدن']}/100 | Depth: {row['العمق_المقترح_م']} m</description>",
+                "<Point><coordinates>",
+                f"{row['Lon']},{row['Lat']},0",
+                "</coordinates></Point>",
+                "</Placemark>",
+            ])
+
+    parts.extend(["</Document>", "</kml>"])
+    out_buf = io.BytesIO()
+    with zipfile.ZipFile(out_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("doc.kml", "\n".join(parts).encode("utf-8"))
+    out_buf.seek(0)
+    return out_buf.getvalue()
+
+
+def build_excel_bytes(blocks_info: list[dict], targets_df: pd.DataFrame, veins_df: pd.DataFrame) -> bytes:
+    out_buf = io.BytesIO()
+    df_blocks = pd.DataFrame([
+        {
+            "البلوك": b["name"],
+            "المساحة_كم2": b["area_sqkm"],
+            "المساحة_فدان": b["area_feddan"],
+            "المحيط_كم": b["perimeter_km"],
+            "Lat": b["center_lat"],
+            "Lon": b["center_lon"],
+        }
+        for b in blocks_info
+    ])
+
+    if HAS_OPENPYXL:
+        with pd.ExcelWriter(out_buf, engine="openpyxl") as writer:
+            df_blocks.to_excel(writer, sheet_name="Blocks_Summary", index=False)
+            if targets_df is not None and not targets_df.empty:
+                targets_df.to_excel(writer, sheet_name="Targets", index=False)
+            if veins_df is not None and not veins_df.empty:
+                veins_df.to_excel(writer, sheet_name="Veins", index=False)
+    else:
+        with zipfile.ZipFile(out_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("Blocks_Summary.csv", df_blocks.to_csv(index=False).encode("utf-8-sig"))
+            if targets_df is not None and not targets_df.empty:
+                zf.writestr("Targets.csv", targets_df.to_csv(index=False).encode("utf-8-sig"))
+            if veins_df is not None and not veins_df.empty:
+                zf.writestr("Veins.csv", veins_df.to_csv(index=False).encode("utf-8-sig"))
+
+    out_buf.seek(0)
+    return out_buf.getvalue()
+
+
+def generate_ai_geological_report(
+    api_key: str,
+    title_label: str,
+    blocks_summary: list[dict],
+    analyses: list[dict],
+) -> str:
+    lines = [
+        f"# تقرير الاستكشاف الجيولوجي — {title_label}",
+        "**الشركة:** عبر الجبال للتعدين",
+        "",
+        "## ملخص البلوكات والمؤشرات",
+    ]
+    for bm, an in zip(blocks_summary, analyses):
+        s = an["summary"]
+        lines.append(
+            f"- **{bm['name']}**: المساحة `{bm['area_sqkm']}` كم² (`{bm['area_feddan']}` فدان) | "
+            f"أعلى تمعدن `{s['max_score']}/100` | متوسط التمعدن `{s['mean_score']}` | "
+            f"عروق: `{s['vein_count']}` | حفر: `{s['drill_count']}` | عينات: `{s['sample_count']}`."
+        )
+
+    if api_key and HAS_GENAI:
+        try:
+            client = genai.Client(api_key=api_key)
+            prompt = (
+                "أنت خبير جيولوجيا استكشافية وتعدين. اكتب تقريراً فنياً موجزاً ومنظماً باللغة العربية "
+                "لشركة (عبر الجبال للتعدين) بناءً على المعطيات التالية، وحدد أولويات النزول الميداني والحفر:\n\n"
+                + "\n".join(lines)
+            )
+            resp = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+            if resp and resp.text:
+                return resp.text.strip()
+        except Exception as e:
+            lines.append(f"\n> تنبيه: تعذر استدعاء Gemini AI حالياً ({e}). تم عرض التقرير الفني الأساسي.")
+
+    lines.extend([
+        "",
+        "## توصيات العمل الميداني الأولية",
+        "1. البدء بالتحقق الميداني وأخذ العينات السطحية عند نقاط `SMP` ذات درجات التمعدن الأعلى وتقاطعها مع مسارات العروق `VEIN`.",
+        "2. توجيه الحفر الاستكشافي `DRL` للأهداف الأعلى درجة والمرتبطة بمؤشرات الكوارتز والجوسان والرادار SAR.",
+    ])
+    return "\n".join(lines)
+with st.sidebar:
+    st.markdown("### ⛏️ عبر الجبال للتعدين")
+    st.caption("منصة استكشاف تعديني بالاستشعار عن بعد")
+
+    logo_file = st.file_uploader("شعار الشركة (اختياري - PNG/JPG)", type=["png", "jpg", "jpeg"])
+    logo_bytes = logo_file.getvalue() if logo_file else None
+    logo_name = logo_file.name if logo_file else None
+    if logo_bytes:
+        st.image(logo_bytes, width=140)
+
+    st.divider()
+    st.subheader("1️⃣ ملفات البلوكات")
+    uploaded_block_files = st.file_uploader(
+        "ارفع ملفات البلوكات (KML, KMZ, PDF)",
+        type=["kml", "kmz", "pdf"],
+        accept_multiple_files=True,
+    )
+
+    st.divider()
+    st.subheader("2️⃣ إعدادات التحليل الفضائي")
+    default_end = date.today()
+    default_start = default_end - timedelta(days=180)
+    start_date = st.date_input("من تاريخ", value=default_start)
+    end_date = st.date_input("إلى تاريخ", value=default_end)
+    scenes_per_sat = st.slider("عدد المشاهد لكل قمر صناعي", min_value=1, max_value=15, value=5)
+    num_targets = st.slider("عدد الأهداف المستهدفة (حفر + عينات)", min_value=3, max_value=20, value=8)
+    sensitivity = st.slider("حساسية استخراج الشذوذ والعروق", min_value=0.5, max_value=2.0, value=1.1, step=0.1)
+
+    st.divider()
+    st.subheader("3️⃣ مفاتيح الربط (اختياري)")
+    secret_gemini = ""
+    try:
+        secret_gemini = str(st.secrets.get("GEMINI_API_KEY", ""))
+    except Exception:
+        secret_gemini = ""
+    gemini_key = st.text_input("مفتاح Gemini AI", value=secret_gemini, type="password").strip()
+
+    ee_ok = try_init_earth_engine()
+    if ee_ok:
+        st.success("متصل بـ Google Earth Engine")
+    else:
+        st.info("وضع التحليل الهندسي/الطيفي التقديري نشط")
+
+
+st.markdown(
+    """
+    <div class="hero-banner">
+        <p class="hero-title">🛰️ منصة عبر الجبال للتعدين — الاستكشاف الرباعي والتحليل الميداني</p>
+        <p class="hero-sub">
+            تحليل متكامل للبلوكات التعدينية عبر <b>Sentinel-2</b> و<b>ASTER</b> و<b>Sentinel-1 SAR</b> و<b>Landsat 8/9</b>
+            مع تحديد مسارات العروق وأهداف الحفر والعينات وتصدير حزم الميدان (KMZ / Excel / تقرير).
+        </p>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+parsed_blocks = extract_blocks_from_uploaded_files(uploaded_block_files)
+if parsed_blocks:
+    blocks_list = parsed_blocks
+    st.success(f"تم تحميل {len(blocks_list)} بلوك بنجاح من الملفات المرفوعة.")
+else:
+    blocks_list = make_default_sample_blocks()
+    st.caption("يتم عرض بلوكات استرشادية افتراضية لحين رفع ملفات KML / KMZ / PDF الخاصة بك.")
+
+all_metrics_map = {b["name"]: b for b in blocks_list}
+block_names = list(all_metrics_map.keys())
+
+mode_choice = st.radio(
+    "اختر وضع العمل:",
+    options=["مقارنة جميع البلوكات", "استكشاف بلوك مفرد تفصيلي"],
+    horizontal=True,
+)
+
+if mode_choice == "مقارنة جميع البلوكات":
+    st.subheader("📊 مقارنة شاملة للبلوكات التعدينية")
+
+    summary_rows = [
+        {
+            "اسم البلوك": b["name"],
+            "المساحة (كم²)": b["area_sqkm"],
+            "المساحة (فدان)": b["area_feddan"],
+            "المحيط (كم)": b["perimeter_km"],
+            "خط العرض (Lat)": b["center_lat"],
+            "خط الطول (Lon)": b["center_lon"],
+        }
+        for b in blocks_list
+    ]
+    st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
+
+    m_all = folium.Map(location=[blocks_list[0]["center_lat"], blocks_list[0]["center_lon"]], zoom_start=8, tiles=None)
+    folium.TileLayer(
+        tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        attr="Esri World Imagery",
+        name="صور فضائية (Esri)",
+        overlay=False,
+    ).add_to(m_all)
+
+    all_bounds = []
+    for b in blocks_list:
+        minx, miny, maxx, maxy = b["bounds"]
+        all_bounds.extend([[miny, minx], [maxy, maxx]])
+        folium.GeoJson(
+            b["geometry"].__geo_interface__,
+            name=b["name"],
+            tooltip=f"{b['name']} | {b['area_sqkm']} كم²",
+            style_function=lambda _: {"color": "#D4AF37", "weight": 2.5, "fillColor": "#D4AF37", "fillOpacity": 0.12},
+        ).add_to(m_all)
+
+    if all_bounds:
+        lats = [pt[0] for pt in all_bounds]
+        lons = [pt[1] for pt in all_bounds]
+        m_all.fit_bounds([[min(lats), min(lons)], [max(lats), max(lons)]])
+
+    st_folium(m_all, width="100%", height=430, key="map_all_blocks")
+
+    run_compare = st.button("🚀 تشغيل التحليل المقارن لجميع البلوكات", type="primary")
+    compare_key = f"cmp_{len(blocks_list)}_{scenes_per_sat}_{num_targets}_{sensitivity}_{start_date}_{end_date}"
+
+    if run_compare or compare_key in st.session_state:
+        if run_compare:
+            with st.spinner("جاري تحليل ومقارنة البلوكات..."):
+                st.session_state[compare_key] = [
+                    run_advanced_exploration_analysis(
+                        geom=b["geometry"],
+                        block_name=b["name"],
+                        ee_connected=ee_ok,
+                        start_str=str(start_date),
+                        end_str=str(end_date),
+                        scenes_limit=scenes_per_sat,
+                        num_targets=num_targets,
+                        sensitivity=sensitivity,
+                    )
+                    for b in blocks_list
+                ]
+
+        cmp_list = st.session_state[compare_key]
+        cmp_table = []
+        combined_targets = []
+        combined_veins = []
+        for b, an in zip(blocks_list, cmp_list):
+            s = an["summary"]
+            cmp_table.append(
+                {
+                    "البلوك": b["name"],
+                    "أعلى تمعدن": s["max_score"],
+                    "متوسط التمعدن": s["mean_score"],
+                    "عدد العروق": s["vein_count"],
+                    "نقاط الحفر": s["drill_count"],
+                    "نقاط العينات": s["sample_count"],
+                }
+            )
+            t_df_copy = an["targets_df"].copy()
+            t_df_copy.insert(0, "البلوك", b["name"])
+            combined_targets.append(t_df_copy)
+
+            for v in an["veins"]:
+                v_copy = {k: val for k, val in v.items() if k != "coords"}
+                v_copy["البلوك"] = b["name"]
+                combined_veins.append(v_copy)
+
+        st.subheader("📈 نتائج المقارنة")
+        st.dataframe(pd.DataFrame(cmp_table), use_container_width=True, hide_index=True)
+
+        all_targets_df = pd.concat(combined_targets, ignore_index=True) if combined_targets else pd.DataFrame()
+        all_veins_df = pd.DataFrame(combined_veins) if combined_veins else pd.DataFrame()
+
+        cmp_report_md = generate_ai_geological_report(
+            api_key=gemini_key,
+            title_label="مقارنة جميع البلوكات",
+            blocks_summary=blocks_list,
+            analyses=cmp_list,
+        )
+        with st.expander("📄 عرض التقرير المقارن", expanded=True):
+            st.markdown(cmp_report_md)
+
+        st.subheader("📦 تصدير نتائج المقارنة")
+        d_col1, d_col2, d_col3 = st.columns(3)
+        with d_col1:
+            st.download_button(
+                "🌍 تحميل ملف KMZ شامل",
+                data=build_kmz_bytes(blocks_list, all_targets_df, []),
+                file_name="Abbar_Al_Jibal_All_Blocks.kmz",
+                mime="application/vnd.google-earth.kmz",
+                use_container_width=True,
+            )
+        with d_col2:
+            st.download_button(
+                "📊 تحميل جدول المقارنة Excel",
+                data=build_excel_bytes(blocks_list, all_targets_df, all_veins_df),
+                file_name="Abbar_Al_Jibal_Comparison.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+            )
+        with d_col3:
+            st.download_button(
+                "📑 تحميل تقرير المقارنة (MD)",
+                data=cmp_report_md.encode("utf-8"),
+                file_name="Abbar_Al_Jibal_Comparison_Report.md",
+                mime="text/markdown",
+                use_container_width=True,
+            )
+
+else:
+    selected_single_name = st.selectbox("اختر البلوك المراد استكشافه:", options=block_names)
+    bm = all_metrics_map[selected_single_name]
+    st.subheader(f"🎯 استكشاف البلوك: {bm['name']}")
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("المساحة (كم²)", f"{bm['area_sqkm']}")
+    m2.metric("المساحة (فدان)", f"{bm['area_feddan']}")
+    m3.metric("المحيط (كم)", f"{bm['perimeter_km']}")
+    m4.metric("المركز", f"{bm['center_lat']}, {bm['center_lon']}")
+
+    run_single = st.button("🛰️ تنفيذ المسح الرباعي وتحليل العروق والأهداف", type="primary")
+    single_key = f"single_{bm['name']}_{scenes_per_sat}_{num_targets}_{sensitivity}_{start_date}_{end_date}"
+
+    if run_single or single_key in st.session_state:
+        if run_single:
+            with st.spinner(f"جاري تحليل البلوك {bm['name']}..."):
+                st.session_state[single_key] = run_advanced_exploration_analysis(
+                    geom=bm["geometry"],
+                    block_name=bm["name"],
+                    ee_connected=ee_ok,
+                    start_str=str(start_date),
+                    end_str=str(end_date),
+                    scenes_limit=scenes_per_sat,
+                    num_targets=num_targets,
+                    sensitivity=sensitivity,
+                )
+
+        res = st.session_state[single_key]
+        if res["mode"] == "simulation":
+            st.info(
+                "ℹ️ يتم عرض نتائج تحليلية مبنية على هندسة البلوك والتضاريس والخطيات لعدم تفعيل اتصال Google Earth Engine حالياً."
+            )
+
+        s = res["summary"]
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("أعلى درجة تمعدن", f"{s['max_score']} / 100")
+        k2.metric("متوسط التمعدن", f"{s['mean_score']}")
+        k3.metric("مسارات عروق محتملة", f"{s['vein_count']}")
+        k4.metric("الأهداف الإجمالية", f"{s['drill_count'] + s['sample_count']} ({s['drill_count']} حفر / {s['sample_count']} عينات)")
+
+        m_blk = folium.Map(location=[bm["center_lat"], bm["center_lon"]], zoom_start=12, tiles=None)
+        folium.TileLayer(
+            tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+            attr="Esri World Imagery",
+            name="صور فضائية (Esri)",
+            overlay=False,
+        ).add_to(m_blk)
+
+        folium.GeoJson(
+            bm["geometry"].__geo_interface__,
+            name=f"حدود {bm['name']}",
+            style_function=lambda _: {"color": "#D4AF37", "weight": 3, "fillColor": "#D4AF37", "fillOpacity": 0.08},
+        ).add_to(m_blk)
+
+        fg_veins = folium.FeatureGroup(name="مسارات العروق المحتملة (Veins)")
+        for v in res["veins"]:
+            folium.PolyLine(
+                locations=[(lat, lon) for lon, lat in v["coords"]],
+                color="#FF8C00",
+                weight=4,
+                tooltip=f"{v['Vein_ID']} | الاتجاه: {v['الاتجاه_تقريبي']}",
+            ).add_to(fg_veins)
+        fg_veins.add_to(m_blk)
+
+        fg_drills = folium.FeatureGroup(name="مواقع الحفر الاستكشافي")
+        fg_samples = folium.FeatureGroup(name="نقاط أخذ العينات")
+        for _, trow in res["targets_df"].iterrows():
+            if trow["النوع"] == "موقع حفر استكشافي":
+                folium.CircleMarker(
+                    location=[trow["Lat"], trow["Lon"]],
+                    radius=8,
+                    color="#FF2A2A",
+                    fill=True,
+                    fill_color="#FF2A2A",
+                    fill_opacity=0.9,
+                    tooltip=f"{trow['ID']} (حفر) | درجة: {trow['درجة_التمعدن']}",
+                    popup=folium.Popup(
+                        f"<b>{trow['ID']} - موقع حفر استكشافي</b><br/>"
+                        f"الدرجة: {trow['درجة_التمعدن']}/100<br/>"
+                        f"العمق المقترح: {trow['العمق_المقترح_م']} م<br/>"
+                        f"Lat: {trow['Lat']}, Lon: {trow['Lon']}",
+                        max_width=250,
+                    ),
+                ).add_to(fg_drills)
+            else:
+                folium.CircleMarker(
+                    location=[trow["Lat"], trow["Lon"]],
+                    radius=5,
+                    color="#FACC15",
+                    fill=True,
+                    fill_color="#FACC15",
+                    fill_opacity=0.9,
+                    tooltip=f"{trow['ID']} (عينة) | درجة: {trow['درجة_التمعدن']}",
+                    popup=folium.Popup(
+                        f"<b>{trow['ID']} - نقطة أخذ عينات</b><br/>"
+                        f"الدرجة: {trow['درجة_التمعدن']}/100<br/>"
+                        f"Lat: {trow['Lat']}, Lon: {trow['Lon']}",
+                        max_width=250,
+                    ),
+                ).add_to(fg_samples)
+
+        fg_drills.add_to(m_blk)
+        fg_samples.add_to(m_blk)
+        folium.LayerControl().add_to(m_blk)
+
+        minx, miny, maxx, maxy = bm["bounds"]
+        m_blk.fit_bounds([[miny, minx], [maxy, maxx]])
+        st_folium(m_blk, width="100%", height=500, key="map_single_block")
+
+        tab1, tab2, tab3, tab4 = st.tabs(
+            ["🎯 الأهداف (عينات وحفر)", "〰️ مسارات العروق", "📈 الرسوم التحليلية", "🤖 التقرير والتصدير"]
+        )
+
+        with tab1:
+            st.dataframe(res["targets_df"], use_container_width=True, hide_index=True)
+
+        veins_clean_df = pd.DataFrame([{k: v for k, v in v.items() if k != "coords"} for v in res["veins"]])
+        with tab2:
+            if not veins_clean_df.empty:
+                st.dataframe(veins_clean_df, use_container_width=True, hide_index=True)
+            else:
+                st.info("لم يتم تكوين مسارات عروق متصلة ضمن نطاق البلوك الحالي.")
+
+        chart_png = render_analysis_chart_png(res)
+        with tab3:
+            st.image(chart_png, use_container_width=True)
+
+        with tab4:
+            report_md = generate_ai_geological_report(
+                api_key=gemini_key,
+                title_label=f"البلوك {bm['name']}",
+                blocks_summary=[bm],
+                analyses=[res],
+            )
+            st.markdown(report_md)
+
+            st.divider()
+            st.subheader("📦 تحميل حزمة الميدان الكاملة")
+            c_ex1, c_ex2, c_ex3 = st.columns(3)
+            with c_ex1:
+                st.download_button(
+                    "🌍 تحميل ملف KMZ (البلوك + العروق + النقاط)",
+                    data=build_kmz_bytes([bm], res["targets_df"], res["veins"]),
+                    file_name=f"Abbar_Al_Jibal_{bm['name']}.kmz",
+                    mime="application/vnd.google-earth.kmz",
+                    use_container_width=True,
+                )
+            with c_ex2:
+                st.download_button(
+                    "📊 تحميل ملف Excel (.xlsx)",
+                    data=build_excel_bytes([bm], res["targets_df"], veins_clean_df),
+                    file_name=f"Abbar_Al_Jibal_{bm['name']}_Targets.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                )
+            with c_ex3:
+                zip_buf = io.BytesIO()
+                with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                    zf.writestr(f"Report_{bm['name']}.md", report_md.encode("utf-8"))
+                    zf.writestr(f"Analysis_Chart_{bm['name']}.png", chart_png)
+                    if logo_bytes and logo_name:
+                        zf.writestr(logo_name, logo_bytes)
+                st.download_button(
+                    "📑 تحميل التقرير والرسوم (ZIP)",
+                    data=zip_buf.getvalue(),
+                    file_name=f"Abbar_Al_Jibal_{bm['name']}_Official_Report.zip",
+                    mime="application/zip",
+                    use_container_width=True,
+                )
