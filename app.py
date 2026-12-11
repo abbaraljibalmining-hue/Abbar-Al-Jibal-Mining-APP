@@ -1042,10 +1042,6 @@ try:
 except ImportError:
     genai = None
 
-
-# ==========================================
-# 1. تسجيل الطبقات المعتمدة في المنظومة
-# ==========================================
 REGISTERED_LAYERS = [
     {
         "id": "boundaries_geom",
@@ -1080,7 +1076,7 @@ REGISTERED_LAYERS = [
 ]
 
 
-def _ensure_layers_state():
+def _ensure_ai_state():
     if "ai_layers_store" not in st.session_state:
         st.session_state.ai_layers_store = {}
     if "ai_full_report" not in st.session_state:
@@ -1100,22 +1096,21 @@ def _resolve_gemini_key() -> str:
     return st.session_state.get("gemini_api_key_input", "").strip()
 
 
-def _normalize_block_item(item) -> dict:
-    """يحوّل أي شكل للبلوك (dict أو كائن) إلى قاموس منظم وآمن."""
+def _normalize_block(item, fallback_name: str = "Block_Active") -> dict:
     if isinstance(item, dict):
-        name = item.get("name") or item.get("index") or item.get("id") or "Block"
+        name = item.get("name") or item.get("block_name") or item.get("title") or item.get("index") or item.get("id") or fallback_name
         return {
             "name": str(name),
             "area_code": item.get("area_code", item.get("area", "-")),
             "ore": item.get("ore", "gold"),
-            "area_sqkm": item.get("area_sqkm", "-"),
+            "area_sqkm": item.get("area_sqkm", item.get("area_km2", "-")),
             "area_feddan": item.get("area_feddan", "-"),
             "perimeter_km": item.get("perimeter_km", "-"),
-            "center_lat": item.get("center_lat", "-"),
-            "center_lon": item.get("center_lon", "-"),
+            "center_lat": item.get("center_lat", item.get("lat", "-")),
+            "center_lon": item.get("center_lon", item.get("lon", "-")),
             "bounds": item.get("bounds", "-"),
         }
-    name = getattr(item, "name", None) or getattr(item, "index", None) or str(item)
+    name = getattr(item, "name", None) or getattr(item, "index", None) or getattr(item, "id", None) or fallback_name
     return {
         "name": str(name),
         "area_code": getattr(item, "area_code", getattr(item, "area", "-")),
@@ -1129,66 +1124,57 @@ def _normalize_block_item(item) -> dict:
     }
 
 
-def _collect_target_blocks() -> list:
-    """يجمع البلوكات المختارة من المتغيرات المتاحة في التطبيق تلقائياً."""
-    raw_blocks = None
-    for var_name in ("blocks", "all_blocks", "sample_blocks", "df_blocks"):
-        if var_name in globals() and globals()[var_name]:
-            raw_blocks = globals()[var_name]
-            break
+def _discover_blocks_from_app() -> list:
+    found = []
+    seen_names = set()
 
-    normalized = []
-    if isinstance(raw_blocks, list):
-        normalized = [_normalize_block_item(b) for b in raw_blocks]
+    def _add_candidate(cand, default_label="Block"):
+        try:
+            norm = _normalize_block(cand, default_label)
+            if norm["name"] and norm["name"] not in seen_names:
+                seen_names.add(norm["name"])
+                found.append(norm)
+        except Exception:
+            pass
 
-    by_name = {b["name"]: b for b in normalized}
+    for scope in (globals(), dict(st.session_state)):
+        for k, v in scope.items():
+            if k.startswith("_") or k in ("st", "os", "json", "genai", "REGISTERED_LAYERS"):
+                continue
+            if isinstance(v, list) and v:
+                if isinstance(v[0], (dict, object)) and not isinstance(v[0], (str, int, float, bool)):
+                    if any(w in k.lower() for w in ("block", "poly", "coord", "gold", "target", "item", "row")):
+                        for idx, elem in enumerate(v[:50]):
+                            _add_candidate(elem, f"{k}_{idx+1}")
+            elif isinstance(v, dict):
+                if any(w in k.lower() for w in ("block", "selected", "current", "active")):
+                    if "name" in v or "center_lat" in v or "lat" in v or "area_sqkm" in v:
+                        _add_candidate(v, k)
+                    else:
+                        for sub_k, sub_v in list(v.items())[:30]:
+                            if isinstance(sub_v, dict):
+                                _add_candidate({"name": sub_k, **sub_v}, str(sub_k))
 
-    selected_names = None
-    for sel_name in ("selected_names", "selected_blocks", "chosen_names"):
-        if sel_name in globals() and globals()[sel_name]:
-            val = globals()[sel_name]
-            if isinstance(val, list):
-                if val and isinstance(val[0], str):
-                    selected_names = val
-                elif val:
-                    selected_names = [_normalize_block_item(x)["name"] for x in val]
-            break
-
-    if selected_names:
-        matched = [by_name[n] for n in selected_names if n in by_name]
-        if matched:
-            return matched
-
-    if normalized:
-        return [normalized[0]]
-
-    return []
+    return found
 
 
-def _collect_current_mode() -> str:
-    for m_name in ("mode", "work_mode", "analysis_mode"):
+def _collect_mode_label() -> str:
+    for m_name in ("mode", "work_mode", "analysis_mode", "current_mode"):
         if m_name in globals() and globals()[m_name]:
             return str(globals()[m_name])
     return "تحليل ومقارنة تلقائية"
 
 
 def build_layers_bundle(target_blocks: list, extra_notes: str = "") -> list:
-    """يبني حزمة الطبقات المسجلة لكل بلوك جاهزة للإرسال للذكاء الاصطناعي."""
-    _ensure_layers_state()
+    _ensure_ai_state()
     bundle = []
     for blk in target_blocks:
         b_name = blk["name"]
         saved_layers = st.session_state.ai_layers_store.get(b_name, {})
-        survey_info = {}
-        if "survey_notes" in st.session_state and isinstance(st.session_state.survey_notes, dict):
-            survey_info = st.session_state.survey_notes.get(b_name, {})
-
         layers_payload = []
         for lyr in REGISTERED_LAYERS:
             lid = lyr["id"]
             val = str(saved_layers.get(lid, "")).strip()
-            if not val and lid == "assays_extras" and survey_info:
-                val = json.dumps(survey_info, ensure_ascii=False)
             layers_payload.append({
                 "layer_id": lid,
                 "layer_name": lyr["name"],
@@ -1196,7 +1182,6 @@ def build_layers_bundle(target_blocks: list, extra_notes: str = "") -> list:
                 "status": "متوفر" if val else "غير مرفوع بعد",
                 "content": val if val else None,
             })
-
         item_data = {
             "block": blk,
             "registered_layers": layers_payload,
@@ -1204,18 +1189,16 @@ def build_layers_bundle(target_blocks: list, extra_notes: str = "") -> list:
         if extra_notes.strip():
             item_data["additional_gis_or_remote_sensing_input"] = extra_notes.strip()
         bundle.append(item_data)
-
     return bundle
 
 
 def generate_automatic_ai_report(mode_label: str, target_blocks: list, extra_notes: str = "") -> str:
-    """يشغّل التحليل الأوتوماتيكي بالذكاء الاصطناعي ويُرجع التقرير الشامل."""
     if genai is None:
-        return "⚠️ مكتبة `google-genai` غير مثبتة. ثبّتها بالأمر: `pip install google-genai`"
+        return "⚠️ مكتبة `google-genai` غير مثبتة. أضف `google-genai` إلى `requirements.txt`."
 
     api_key = _resolve_gemini_key()
     if not api_key:
-        return "⚠️ أدخل مفتاح `GEMINI_API_KEY` في الخانة المخصصة أو متغيرات البيئة لتشغيل التقرير."
+        return "⚠️ أدخل مفتاح `GEMINI_API_KEY` في الخانة المخصصة أو في `Secrets` لتشغيل التقرير."
 
     client = genai.Client(api_key=api_key)
     bundles = build_layers_bundle(target_blocks, extra_notes)
@@ -1244,23 +1227,15 @@ def generate_automatic_ai_report(mode_label: str, target_blocks: list, extra_not
 
     response = client.models.generate_content(
         model="gemini-3.5-flash-lite",
-
         contents=prompt,
     )
     return response.text or "لم يتم إرجاع نص من النموذج."
 
 
-# ==========================================
-# 2. واجهة التحليل والتقرير الأوتوماتيكي
-# ==========================================
-# ==========================================
-# 2. واجهة التحليل والتقرير الأوتوماتيكي
-# ==========================================
-_ensure_layers_state()
+_ensure_ai_state()
 st.divider()
 st.subheader("⚡ منظومة الطبقات والتقرير الشامل الأوتوماتيكي بالذكاء الاصطناعي")
 
-# إخفاء خانة المفتاح إذا كان متوفراً مسبقاً في Secrets أو متغيرات البيئة
 if not _resolve_gemini_key():
     st.text_input(
         "مفتاح Gemini AI (يُستخدم لتوليد التقارير الأوتوماتيكية):",
@@ -1269,35 +1244,35 @@ if not _resolve_gemini_key():
         placeholder="الصق مفتاح Gemini API هنا أو عيّنه في GEMINI_API_KEY",
     )
 else:
-    st.success("✅ مفتاح Gemini AI مفعّل وجاهز للعمل.")
+    st.success("✅ مفتاح Gemini AI مفعّل وجاهز.")
 
-current_mode = _collect_current_mode()
-target_blocks = _collect_target_blocks()
+discovered = _discover_blocks_from_app()
+current_mode = _collect_mode_label()
 
-# التقاط إضافي من session_state في حال كانت البلوكات مخزنة هناك
-if not target_blocks and isinstance(st.session_state, dict):
-    for k, v in st.session_state.items():
-        if isinstance(v, list) and v and isinstance(v[0], (dict, object)):
-            if any(x in k.lower() for x in ("block", "gold", "coord", "polygon")):
-                try:
-                    target_blocks = [_normalize_block_item(x) for x in v]
-                    break
-                except Exception:
-                    pass
-
-# إذا كان هناك أكثر من بلوك، نسمح بتحديد واحد أو أكثر بوضوح
-if target_blocks:
-    all_names = [b["name"] for b in target_blocks]
-    by_name_map = {b["name"]: b for b in target_blocks}
-    picked_names = st.multiselect(
+if discovered:
+    names_list = [b["name"] for b in discovered]
+    by_name = {b["name"]: b for b in discovered}
+    picked = st.multiselect(
         "اختر البلوك أو البلوكات المستهدفة للتحليل التلقائي:",
-        options=all_names,
-        default=all_names[:1],
-        key="ai_target_blocks_picker",
+        options=names_list,
+        default=names_list[:1],
+        key="ai_auto_selected_blocks",
     )
-    active_blocks = [by_name_map[n] for n in picked_names if n in by_name_map]
+    active_blocks = [by_name[n] for n in picked if n in by_name]
 else:
-    active_blocks = []
+    with st.expander("📌 تحديد بيانات البلوك يدوياً في حال عدم التقاطه تلقائياً"):
+        c_b1, c_b2, c_b3 = st.columns(3)
+        with c_b1:
+            man_name = st.text_input("اسم البلوك", value="البلوك النشط", key="man_blk_name")
+        with c_b2:
+            man_lat = st.text_input("خط العرض (Lat)", value="", key="man_blk_lat")
+        with c_b3:
+            man_lon = st.text_input("خط الطول (Lon)", value="", key="man_blk_lon")
+        active_blocks = [{
+            "name": man_name.strip() or "البلوك النشط",
+            "center_lat": man_lat.strip() or "-",
+            "center_lon": man_lon.strip() or "-",
+        }]
 
 st.caption(
     f"الوضع الحالي: **{current_mode}** | عدد الطبقات المسجلة: **{len(REGISTERED_LAYERS)}** | "
@@ -1350,3 +1325,8 @@ if st.session_state.ai_full_report:
         mime="text/markdown",
         use_container_width=True,
     )
+
+
+
+
+
