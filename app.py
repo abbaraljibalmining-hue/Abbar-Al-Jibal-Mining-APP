@@ -1243,7 +1243,8 @@ def generate_automatic_ai_report(mode_label: str, target_blocks: list, extra_not
 """
 
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
+
         contents=prompt,
     )
     return response.text or "لم يتم إرجاع نص من النموذج."
