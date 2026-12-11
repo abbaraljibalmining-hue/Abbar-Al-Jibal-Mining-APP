@@ -3,6 +3,7 @@ import json
 import math
 import os
 import re
+import time
 import zipfile
 from datetime import date, timedelta
 from html import escape
@@ -42,9 +43,10 @@ except Exception:
 
 
 GEMINI_MODEL_NAME = "gemini-3.5-flash-lite"
+REPORT_DATE_STR = "2026-12-11"
 
 st.set_page_config(
-    page_title="عبر الجبال للتعدين | منصة الاستكشاف الذكي",
+    page_title="عبر الجبال للتعدين | منصة استكشاف الذهب الذكية",
     page_icon="⛏️",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -125,6 +127,34 @@ def resolve_gemini_api_key(sidebar_key: str = "") -> str:
     return ""
 
 
+def _call_gemini_with_retry(client, prompt: str) -> str:
+    models_to_try = [
+        GEMINI_MODEL_NAME,
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+    ]
+    last_err = None
+
+    for m_name in models_to_try:
+        for attempt in range(2):
+            try:
+                response = client.models.generate_content(
+                    model=m_name,
+                    contents=prompt,
+                )
+                if response and response.text and response.text.strip():
+                    return response.text.strip()
+            except Exception as e:
+                last_err = e
+                err_str = str(e)
+                if "503" in err_str or "UNAVAILABLE" in err_str or "429" in err_str:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                break
+
+    raise RuntimeError(f"تعذر الاتصال بـ Gemini حالياً: {last_err}")
+
+
 def check_authentication() -> bool:
     app_password = ""
     try:
@@ -142,7 +172,7 @@ def check_authentication() -> bool:
         """
         <div class="hero-banner">
             <p class="hero-title">⛏️ شركة عبر الجبال للتعدين — بوابة الدخول الآمنة</p>
-            <p class="hero-sub">منصة الاستكشاف التعديني بالاستشعار عن بعد وتحليل العروق والأهداف الميدانية</p>
+            <p class="hero-sub">منصة استكشاف الذهب بالاستشعار عن بعد وتحليل العروق والأهداف الميدانية</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -359,9 +389,10 @@ def run_advanced_exploration_analysis(
     scenes_limit: int,
     num_targets: int,
     sensitivity: float,
+    include_cu_ag: bool = True,
 ) -> dict:
     minx, miny, maxx, maxy = geom.bounds
-    seed_val = abs(hash(f"{block_name}_{start_str}_{end_str}_{scenes_limit}_{sensitivity}")) % (2**31 - 1)
+    seed_val = abs(hash(f"{block_name}_{start_str}_{end_str}_{scenes_limit}_{sensitivity}_{include_cu_ag}")) % (2**31 - 1)
     rng = np.random.default_rng(seed_val)
 
     grid_n = 36
@@ -383,12 +414,19 @@ def run_advanced_exploration_analysis(
     sar = norm_01(np.abs(np.sin(((xx - minx) * 1.4 - (yy - miny)) * 150.0)) + rng.normal(0.0, 0.12, size=xx.shape))
     landsat = norm_01(0.40 * iron + 0.40 * quartz + 0.20 * base_wave_1)
     dem = norm_01(0.65 * np.cos((xx - minx) * 95.0) * np.sin((yy - miny) * 95.0) + 0.35 * base_wave_2)
+    drainage = norm_01(np.abs(np.cos((xx - minx) * 120.0 - (yy - miny) * 110.0)) + rng.normal(0.0, 0.10, size=xx.shape))
 
-    score_grid = np.clip(
-        norm_01(0.22 * iron + 0.20 * gossan + 0.16 * clay + 0.18 * quartz + 0.14 * sar + 0.10 * landsat) * 100.0,
-        5.0,
-        98.5,
-    )
+    # التركيز الأساسي على احتمال الذهب (Au) مع مؤشرات مساندة للنحاس والفضة عند التفعيل
+    au_core = norm_01(0.28 * quartz + 0.26 * gossan + 0.22 * iron + 0.14 * sar + 0.10 * clay)
+    cu_idx = norm_01(0.45 * clay + 0.35 * gossan + 0.20 * sar)
+    ag_idx = norm_01(0.50 * quartz + 0.30 * clay + 0.20 * iron)
+
+    if include_cu_ag:
+        combined_raw = 0.72 * au_core + 0.15 * cu_idx + 0.13 * ag_idx
+    else:
+        combined_raw = au_core
+
+    score_grid = np.clip(norm_01(combined_raw) * 100.0, 5.0, 98.5)
 
     rows = []
     for r_idx in range(grid_n):
@@ -408,6 +446,10 @@ def run_advanced_exploration_analysis(
                         "sar": float(sar[r_idx, c_idx]),
                         "landsat": float(landsat[r_idx, c_idx]),
                         "dem": float(dem[r_idx, c_idx]),
+                        "drainage": float(drainage[r_idx, c_idx]),
+                        "au_index": float(au_core[r_idx, c_idx]),
+                        "cu_index": float(cu_idx[r_idx, c_idx]),
+                        "ag_index": float(ag_idx[r_idx, c_idx]),
                         "score": float(score_grid[r_idx, c_idx]),
                     }
                 )
@@ -427,6 +469,10 @@ def run_advanced_exploration_analysis(
                 "sar": 0.60,
                 "landsat": 0.64,
                 "dem": 0.55,
+                "drainage": 0.52,
+                "au_index": 0.68,
+                "cu_index": 0.54,
+                "ag_index": 0.59,
                 "score": 76.0,
             }
         )
@@ -451,24 +497,28 @@ def run_advanced_exploration_analysis(
     targets_records = []
     for idx, t_row in enumerate(selected_rows, start=1):
         is_drill = idx <= drill_count
-        t_type = "موقع حفر استكشافي" if is_drill else "نقطة أخذ عينات"
-        t_code = f"DRL-{idx:02d}" if is_drill else f"SMP-{idx - drill_count:02d}"
-        suggested_depth = round(45.0 + float(t_row["score"]) * 1.15, 1) if is_drill else 0.5
+        t_type = "بئر / موقع حفر استكشافي (Au)" if is_drill else "نقطة أخذ عينات سطحية"
+        t_code = f"BH-DRL-{idx:02d}" if is_drill else f"SMP-{idx - drill_count:02d}"
+        suggested_depth = round(50.0 + float(t_row["score"]) * 1.2, 1) if is_drill else 0.5
+        drill_angle = "مائل 60° (تقاطع العرق)" if is_drill else "سطحي"
 
-        targets_records.append(
-            {
-                "ID": t_code,
-                "النوع": t_type,
-                "درجة_التمعدن": round(float(t_row["score"]), 1),
-                "العمق_المقترح_م": suggested_depth,
-                "Lat": round(float(t_row["lat"]), 6),
-                "Lon": round(float(t_row["lon"]), 6),
-                "مؤشر_الكوارتز": round(float(t_row["quartz"]), 2),
-                "مؤشر_الجوسان": round(float(t_row["gossan"]), 2),
-                "مؤشر_الحديد": round(float(t_row["iron"]), 2),
-                "الرادار_SAR": round(float(t_row["sar"]), 2),
-            }
-        )
+        rec = {
+            "ID": t_code,
+            "النوع": t_type,
+            "درجة_الذهب_Au": round(float(t_row["score"]), 1),
+            "العمق_المقترح_م": suggested_depth,
+            "زاوية_الحفر": drill_angle,
+            "Lat": round(float(t_row["lat"]), 6),
+            "Lon": round(float(t_row["lon"]), 6),
+            "مؤشر_الكوارتز": round(float(t_row["quartz"]), 2),
+            "مؤشر_الجوسان": round(float(t_row["gossan"]), 2),
+            "مؤشر_الحديد": round(float(t_row["iron"]), 2),
+            "الرادار_SAR": round(float(t_row["sar"]), 2),
+        }
+        if include_cu_ag:
+            rec["مؤشر_النحاس_Cu"] = round(float(t_row["cu_index"]), 2)
+            rec["مؤشر_الفضة_Ag"] = round(float(t_row["ag_index"]), 2)
+        targets_records.append(rec)
 
     targets_df = pd.DataFrame(targets_records)
 
@@ -499,7 +549,7 @@ def run_advanced_exploration_analysis(
             directions = ["شمال-شمال شرقي (NNE)", "شمال شرقي (NE)", "شرق-شمال شرقي (ENE)", "شمال غربي (NW)"]
             veins.append(
                 {
-                    "Vein_ID": f"VEIN-{v_idx + 1:02d}",
+                    "Vein_ID": f"AU-VEIN-{v_idx + 1:02d}",
                     "الاتجاه_تقريبي": directions[int(azimuth // 45) % len(directions)],
                     "الزاوية_درجة": round(azimuth, 1),
                     "الطول_التقديري_كم": round(max(math.hypot(dx * 111.0, dy * 110.5), 0.25), 2),
@@ -507,6 +557,10 @@ def run_advanced_exploration_analysis(
                     "coords": coords,
                 }
             )
+
+    # بناء مسار/خط الحفر (Drill Line) بين نقاط الحفر والآبار المرتبة
+    drill_pts_df = targets_df[targets_df["النوع"].str.contains("حفر", na=False)]
+    drill_line_coords = [(float(r["Lon"]), float(r["Lat"])) for _, r in drill_pts_df.iterrows()]
 
     sample_count = max(0, len(targets_df) - drill_count)
     summary = {
@@ -522,6 +576,10 @@ def run_advanced_exploration_analysis(
         "avg_clay": round(float(grid_df["clay"].mean()), 2),
         "avg_quartz": round(float(grid_df["quartz"].mean()), 2),
         "avg_sar": round(float(grid_df["sar"].mean()), 2),
+        "avg_au": round(float(grid_df["au_index"].mean()), 2),
+        "avg_cu": round(float(grid_df["cu_index"].mean()), 2),
+        "avg_ag": round(float(grid_df["ag_index"].mean()), 2),
+        "include_cu_ag": include_cu_ag,
     }
 
     return {
@@ -530,49 +588,178 @@ def run_advanced_exploration_analysis(
         "summary": summary,
         "targets_df": targets_df,
         "veins": veins,
+        "drill_line_coords": drill_line_coords,
         "grid_df": grid_df,
     }
 
 
-def render_analysis_chart_png(res: dict) -> bytes:
+def generate_satellite_layer_images_and_gis(res: dict, bm: dict) -> tuple[list[dict], str]:
+    """
+    يولّد صورة لكل طبقة متخصصة في الذهب (مع النحاس والفضة عند التفعيل) من الأقمار الصناعية
+    ويستخرج تحليلاً أولياً مبنياً على GIS والصور لكل طبقة.
+    """
     plt.rcParams["font.sans-serif"] = "DejaVu Sans"
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4.3), dpi=150)
-    fig.patch.set_facecolor("#0f172a")
+    grid_df = res.get("grid_df")
+    s = res.get("summary", {})
+    b_name = bm.get("name", "Block")
+    is_sim = res.get("mode") != "earth_engine"
 
-    ax1 = axes[0]
-    ax1.set_facecolor("#1e293b")
-    s = res["summary"]
-    labels = ["Iron", "Gossan", "Clay", "Quartz", "SAR"]
-    vals = [s["avg_iron"], s["avg_gossan"], s["avg_clay"], s["avg_quartz"], s["avg_sar"]]
-    bars = ax1.bar(labels, vals, color=["#f59e0b", "#ef4444", "#38bdf8", "#eab308", "#a855f7"])
-    ax1.set_ylim(0, 1.05)
-    ax1.set_title(f"Spectral & SAR Indices - {res['block_name']}", color="#f8fafc", fontsize=10)
-    ax1.tick_params(colors="#e2e8f0")
-    for b, v in zip(bars, vals):
-        ax1.text(b.get_x() + b.get_width() / 2, v + 0.03, f"{v:.2f}", ha="center", color="#f8fafc", fontsize=8)
+    layer_specs = [
+        {
+            "key": "s2_iron_gossan",
+            "sat": "Sentinel-2",
+            "title": "Iron Oxide & Gossan (Au Oxidation)",
+            "ar_name": "أكاسيد الحديد والجوسان - مؤشر الذهب (Sentinel-2)",
+            "col": "gossan",
+            "cmap": "hot",
+            "avg_val": s.get("avg_gossan", 0.5),
+            "gis_note": "رصد نطاقات الأكسدة الحديدية والـ Gossan المرتبطة بنطاقات تمعدن الذهب السطحية.",
+        },
+        {
+            "key": "aster_quartz_clay",
+            "sat": "ASTER",
+            "title": "Quartz & Hydrothermal Clay (Au/Ag Veins)",
+            "ar_name": "الكوارتز والتغير الطيني - عروق الذهب والفضة (ASTER)",
+            "col": "quartz",
+            "cmap": "YlOrBr",
+            "avg_val": s.get("avg_quartz", 0.5),
+            "gis_note": "تحديد نطاقات السيليكا والكوارتز والتغير الطيني المصاحبة لعروق الذهب والفضة.",
+        },
+        {
+            "key": "sar_structures",
+            "sat": "Sentinel-1 SAR",
+            "title": "SAR Lineaments & Structural Faults",
+            "ar_name": "الرادار والخطيات والصدوع البنيوية (Sentinel-1 SAR)",
+            "col": "sar",
+            "cmap": "plasma",
+            "avg_val": s.get("avg_sar", 0.5),
+            "gis_note": "استخراج الانكسارات والخطيات والخشونة الرادارية التي تتحكم في مسارات محاليل الذهب.",
+        },
+        {
+            "key": "landsat_dem_au",
+            "sat": "Landsat 8/9 + DEM",
+            "title": "Gold Prospectivity & Drainage/DEM",
+            "ar_name": "خريطة احتمالية الذهب والارتفاعات والتصريف (Landsat + DEM)",
+            "col": "score",
+            "cmap": "inferno",
+            "avg_val": round(s.get("mean_score", 50.0) / 100.0, 2),
+            "gis_note": "دمج مؤشرات الذهب مع التضاريس وشبكة التصريف لتحديد أولويات الحفر والعينات.",
+        },
+    ]
 
-    ax2 = axes[1]
-    ax2.set_facecolor("#1e293b")
-    t_df = res["targets_df"]
-    if not t_df.empty:
-        colors = ["#ef4444" if t == "موقع حفر استكشافي" else "#facc15" for t in t_df["النوع"]]
-        ax2.barh(t_df["ID"], t_df["درجة_التمعدن"], color=colors)
-        ax2.invert_yaxis()
-        ax2.set_xlim(0, 105)
-        ax2.set_xlabel("Mineralization Score (0 - 100)", color="#e2e8f0", fontsize=9)
-    ax2.set_title("Target Scores (Red: Drill, Yellow: Sample)", color="#f8fafc", fontsize=10)
-    ax2.tick_params(colors="#e2e8f0")
+    if s.get("include_cu_ag", True):
+        layer_specs.append(
+            {
+                "key": "cu_ag_companion",
+                "sat": "Sentinel-2 + ASTER",
+                "title": "Companion Copper (Cu) & Silver (Ag) Index",
+                "ar_name": "مؤشرات النحاس (Cu) والفضة (Ag) المساندة للذهب",
+                "col": "cu_index",
+                "cmap": "viridis",
+                "avg_val": round((s.get("avg_cu", 0.5) + s.get("avg_ag", 0.5)) / 2.0, 2),
+                "gis_note": "تتبع نطاقات التغير الهيدروثيرمالي المرتبطة باحتمالات النحاس والفضة المرافقة للذهب.",
+            }
+        )
 
-    plt.tight_layout()
-    buf = io.BytesIO()
-    plt.savefig(buf, format="png", facecolor=fig.get_facecolor())
-    plt.close(fig)
-    buf.seek(0)
-    return buf.getvalue()
+    items = []
+    gis_lines = [
+        f"### تقرير تحليل الـ GIS المبني على صور الأقمار الصناعية — {b_name}",
+        f"- **تاريخ الإصدار:** {REPORT_DATE_STR}",
+        f"- **طبيعة البيانات:** {'تقديرية مبنية على الهندسة والخطيات (بانتظار ربط GEE أو رفع طبقات الـ GIS الفعلية)' if is_sim else 'متصلة ببيانات الأقمار الصناعية'}",
+        f"- **أعلى مؤشر تمعدن في البلوك:** {s.get('max_score', '-')}/100 | **المتوسط:** {s.get('mean_score', '-')}/100",
+        f"- **عدد العروق المستخرجة:** {s.get('vein_count', 0)} | **نقاط الحفر/الآبار:** {s.get('drill_count', 0)} | **نقاط العينات:** {s.get('sample_count', 0)}",
+        "",
+    ]
+
+    for spec in layer_specs:
+        fig, ax = plt.subplots(figsize=(6.4, 4.4), dpi=140)
+        fig.patch.set_facecolor("#0f172a")
+        ax.set_facecolor("#1e293b")
+
+        if grid_df is not None and not grid_df.empty and spec["col"] in grid_df.columns:
+            sc = ax.scatter(
+                grid_df["lon"],
+                grid_df["lat"],
+                c=grid_df[spec["col"]],
+                cmap=spec["cmap"],
+                s=42,
+                alpha=0.9,
+                edgecolors="none",
+            )
+            cbar = plt.colorbar(sc, ax=ax, shrink=0.85)
+            cbar.ax.tick_params(colors="#e2e8f0", labelsize=8)
+
+            # رسم العروق إن وجدت
+            for v in res.get("veins", []):
+                coords = v.get("coords", [])
+                if len(coords) >= 2:
+                    ax.plot(
+                        [c[0] for c in coords],
+                        [c[1] for c in coords],
+                        color="#38bdf8",
+                        linewidth=1.6,
+                        linestyle="--",
+                    )
+
+            # تمييز مواقع الحفر والآبار
+            t_df = res.get("targets_df")
+            if t_df is not None and not t_df.empty:
+                drills = t_df[t_df["النوع"].str.contains("حفر", na=False)]
+                if not drills.empty:
+                    ax.scatter(
+                        drills["Lon"],
+                        drills["Lat"],
+                        c="#22c55e",
+                        marker="^",
+                        s=65,
+                        edgecolors="#ffffff",
+                        linewidth=0.7,
+                        label="Drill/Well",
+                    )
+                    ax.legend(loc="upper right", fontsize=7.5, facecolor="#0f172a", labelcolor="#f8fafc")
+
+        ax.set_title(f"{spec['sat']} — {spec['title']}", color="#f8fafc", fontsize=9.5, pad=8)
+        ax.set_xlabel("Longitude", color="#cbd5e1", fontsize=8)
+        ax.set_ylabel("Latitude", color="#cbd5e1", fontsize=8)
+        ax.tick_params(colors="#cbd5e1", labelsize=7.5)
+        plt.tight_layout()
+
+        buf = io.BytesIO()
+        plt.savefig(buf, format="png", facecolor=fig.get_facecolor())
+        plt.close(fig)
+        buf.seek(0)
+        png_bytes = buf.getvalue()
+
+        items.append({
+            "key": spec["key"],
+            "sat": spec["sat"],
+            "ar_name": spec["ar_name"],
+            "title": spec["title"],
+            "avg_val": spec["avg_val"],
+            "gis_note": spec["gis_note"],
+            "png": png_bytes,
+        })
+
+        gis_lines.append(f"#### {spec['ar_name']}")
+        gis_lines.append(f"- **القمر الصناعي:** {spec['sat']} | **المتوسط المسجل:** `{spec['avg_val']}`")
+        gis_lines.append(f"- **قراءة الـ GIS:** {spec['gis_note']}")
+        if is_sim:
+            gis_lines.append("- **تنبيه الدقة:** قراءة تقديرية أولية؛ يلزم التحقق الميداني ورفع بيانات الأقمار/الـ GIS الفعلية لتأكيد التمركز الذهبي.")
+        gis_lines.append("")
+
+    return items, "\n".join(gis_lines)
 
 
-def build_kmz_bytes(blocks_info: list[dict], targets_df: pd.DataFrame, veins: list[dict]) -> bytes:
-    doc_name = escape("عبر الجبال للتعدين - الاستكشاف الميداني")
+def build_kmz_bytes(blocks_info: list[dict], targets_df: pd.DataFrame, veins: list[dict], drill_line_coords: list | None = None) -> bytes:
+    """
+    ينشئ ملف KML/KMZ منظم بمجلدات لـ Google Earth يضم:
+    1) حدود البلوك
+    2) مسارات العروق
+    3) نقاط الحفر والآبار (مع العمق والزاوية ودرجة التمعدن)
+    4) خط الحفر / المسار الاستكشافي (Drill Line)
+    5) نقاط أخذ العينات
+    """
+    doc_name = escape(f"عبر الجبال للتعدين - استكشاف الذهب ({REPORT_DATE_STR})")
     parts = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<kml xmlns="http://www.opengis.net/kml/2.2">',
@@ -580,6 +767,8 @@ def build_kmz_bytes(blocks_info: list[dict], targets_df: pd.DataFrame, veins: li
         f"<name>{doc_name}</name>",
     ]
 
+    # 1. مجلد حدود البلوك
+    parts.append("<Folder><name>1. حدود البلوكات التعدينية (Block Boundaries)</name>")
     for bm in blocks_info:
         geom = bm.get("geometry")
         if geom is None:
@@ -590,35 +779,78 @@ def build_kmz_bytes(blocks_info: list[dict], targets_df: pd.DataFrame, veins: li
             parts.extend([
                 "<Placemark>",
                 f"<name>{escape(bm['name'])}_{p_idx + 1}</name>",
+                f"<description>Area: {bm.get('area_sqkm', '-')} km2 | Center: {bm.get('center_lat', '-')}, {bm.get('center_lon', '-')}</description>",
                 "<Polygon><outerBoundaryIs><LinearRing><coordinates>",
                 coord_str,
                 "</coordinates></LinearRing></outerBoundaryIs></Polygon>",
                 "</Placemark>",
             ])
+    parts.append("</Folder>")
 
-    for v in veins:
+    # 2. مجلد مسارات العروق
+    parts.append("<Folder><name>2. مسارات العروق المحتملة (Mineralized Veins)</name>")
+    for v in veins or []:
         c_str = " ".join(f"{lon},{lat},0" for lon, lat in v.get("coords", []))
         if c_str:
             parts.extend([
                 "<Placemark>",
                 f"<name>{escape(v['Vein_ID'])} ({escape(v['الاتجاه_تقريبي'])})</name>",
+                f"<description>Azimuth: {v.get('الزاوية_درجة', '-')} deg | Est. Length: {v.get('الطول_التقديري_كم', '-')} km | Score: {v.get('متوسط_التمعدن', '-')}</description>",
                 "<LineString><coordinates>",
                 c_str,
                 "</coordinates></LineString>",
                 "</Placemark>",
             ])
+    parts.append("</Folder>")
+
+    # 3. مجلد خط الحفر / المسار الاستكشافي
+    if drill_line_coords and len(drill_line_coords) >= 2:
+        parts.append("<Folder><name>3. خط الحفر الاستكشافي (Drill Line / Traverse)</name>")
+        dl_str = " ".join(f"{lon},{lat},0" for lon, lat in drill_line_coords)
+        parts.extend([
+            "<Placemark>",
+            "<name>DRILL-LINE-01 (مسار الربط بين الآبار)</name>",
+            f"<description>Drill stations count: {len(drill_line_coords)} | Date: {REPORT_DATE_STR}</description>",
+            "<LineString><coordinates>",
+            dl_str,
+            "</coordinates></LineString>",
+            "</Placemark>",
+        ])
+        parts.append("</Folder>")
+
+    # 4. مجلد نقاط الحفر والآبار + 5. مجلد نقاط أخذ العينات
+    drill_placemarks = []
+    sample_placemarks = []
 
     if targets_df is not None and not targets_df.empty:
         for _, row in targets_df.iterrows():
-            parts.extend([
+            t_type_str = str(row.get("النوع", ""))
+            desc = (
+                f"Type: {escape(t_type_str)} | Score: {row.get('درجة_الذهب_Au', row.get('درجة_التمعدن', '-'))}/100 | "
+                f"Depth: {row.get('العمق_المقترح_م', '-')} m | Angle: {escape(str(row.get('زاوية_الحفر', '-')))} | "
+                f"Lat: {row.get('Lat')} | Lon: {row.get('Lon')}"
+            )
+            pm_xml = "\n".join([
                 "<Placemark>",
-                f"<name>{escape(str(row['ID']))} - {escape(str(row['النوع']))}</name>",
-                f"<description>Score: {row['درجة_التمعدن']}/100 | Depth: {row['العمق_المقترح_م']} m</description>",
+                f"<name>{escape(str(row['ID']))} - {escape(t_type_str)}</name>",
+                f"<description>{desc}</description>",
                 "<Point><coordinates>",
                 f"{row['Lon']},{row['Lat']},0",
                 "</coordinates></Point>",
                 "</Placemark>",
             ])
+            if "حفر" in t_type_str:
+                drill_placemarks.append(pm_xml)
+            else:
+                sample_placemarks.append(pm_xml)
+
+    parts.append("<Folder><name>4. نقاط الحفر والآبار (Drill Holes &amp; Wells)</name>")
+    parts.extend(drill_placemarks)
+    parts.append("</Folder>")
+
+    parts.append("<Folder><name>5. نقاط أخذ العينات (Surface Samples)</name>")
+    parts.extend(sample_placemarks)
+    parts.append("</Folder>")
 
     parts.extend(["</Document>", "</kml>"])
     out_buf = io.BytesIO()
@@ -668,8 +900,9 @@ def generate_ai_geological_report(
     analyses: list[dict],
 ) -> str:
     lines = [
-        f"# تقرير الاستكشاف الجيولوجي — {title_label}",
+        f"# تقرير استكشاف الذهب والـ GIS — {title_label}",
         "**الشركة:** عبر الجبال للتعدين",
+        f"**التاريخ:** {REPORT_DATE_STR}",
         "",
         "## ملخص البلوكات والمؤشرات",
     ]
@@ -677,8 +910,8 @@ def generate_ai_geological_report(
         s = an["summary"]
         lines.append(
             f"- **{bm['name']}**: المساحة `{bm['area_sqkm']}` كم² (`{bm['area_feddan']}` فدان) | "
-            f"أعلى تمعدن `{s['max_score']}/100` | متوسط التمعدن `{s['mean_score']}` | "
-            f"عروق: `{s['vein_count']}` | حفر: `{s['drill_count']}` | عينات: `{s['sample_count']}`."
+            f"أعلى مؤشر ذهب `{s['max_score']}/100` | متوسط التمعدن `{s['mean_score']}` | "
+            f"عروق: `{s['vein_count']}` | آبار/حفر: `{s['drill_count']}` | عينات: `{s['sample_count']}`."
         )
 
     effective_key = resolve_gemini_api_key(api_key)
@@ -686,26 +919,25 @@ def generate_ai_geological_report(
         try:
             client = genai.Client(api_key=effective_key)
             prompt = (
-                "أنت خبير جيولوجيا استكشافية وتعدين. اكتب تقريراً فنياً موجزاً ومنظماً باللغة العربية "
-                "لشركة (عبر الجبال للتعدين) بناءً على المعطيات التالية، وحدد أولويات النزول الميداني والحفر:\n\n"
+                f"أنت خبير جيولوجيا استكشافية وتعدين متخصص في الذهب (Au) مع مراعاة النحاس والفضة. "
+                f"اكتب تقريراً فنياً منظماً باللغة العربية السليمة إملائياً لشركة (عبر الجبال للتعدين) بتاريخ {REPORT_DATE_STR} "
+                f"بناءً على المعطيات التالية، وحدد أولويات النزول الميداني والآبار والحفر:\n\n"
                 + "\n".join(lines)
             )
-            resp = client.models.generate_content(model=GEMINI_MODEL_NAME, contents=prompt)
-            if resp and resp.text:
-                return resp.text.strip()
+            return _call_gemini_with_retry(client, prompt)
         except Exception as e:
             lines.append(f"\n> تنبيه: تعذر استدعاء Gemini AI حالياً ({e}). تم عرض التقرير الفني الأساسي.")
 
     lines.extend([
         "",
         "## توصيات العمل الميداني الأولية",
-        "1. البدء بالتحقق الميداني وأخذ العينات السطحية عند نقاط `SMP` ذات درجات التمعدن الأعلى وتقاطعها مع مسارات العروق `VEIN`.",
-        "2. توجيه الحفر الاستكشافي `DRL` للأهداف الأعلى درجة والمرتبطة بمؤشرات الكوارتز والجوسان والرادار SAR.",
+        "1. البدء بالتحقق الميداني وأخذ العينات السطحية عند نقاط `SMP` ذات المؤشرات الأعلى وتقاطعها مع مسارات العروق `AU-VEIN`.",
+        "2. توجيه الحفر والآبار الاستكشافية `BH-DRL` للأهداف الأعلى درجة والمرتبطة بالكوارتز والجوسان والرادار SAR.",
     ])
     return "\n".join(lines)
 with st.sidebar:
     st.markdown("### ⛏️ عبر الجبال للتعدين")
-    st.caption("منصة استكشاف تعديني بالاستشعار عن بعد")
+    st.caption("منصة استكشاف الذهب والـ GIS بالاستشعار عن بعد")
 
     logo_file = st.file_uploader("شعار الشركة (اختياري - PNG/JPG)", type=["png", "jpg", "jpeg"])
     logo_bytes = logo_file.getvalue() if logo_file else None
@@ -723,13 +955,14 @@ with st.sidebar:
 
     st.divider()
     st.subheader("2️⃣ إعدادات التحليل الفضائي")
-    default_end = date.today()
+    default_end = date(2026, 12, 11)
     default_start = default_end - timedelta(days=180)
     start_date = st.date_input("من تاريخ", value=default_start)
     end_date = st.date_input("إلى تاريخ", value=default_end)
     scenes_per_sat = st.slider("عدد المشاهد لكل قمر صناعي", min_value=1, max_value=15, value=5)
-    num_targets = st.slider("عدد الأهداف المستهدفة (حفر + عينات)", min_value=3, max_value=20, value=8)
+    num_targets = st.slider("عدد الأهداف المستهدفة (آبار/حفر + عينات)", min_value=3, max_value=20, value=8)
     sensitivity = st.slider("حساسية استخراج الشذوذ والعروق", min_value=0.5, max_value=2.0, value=1.1, step=0.1)
+    include_cu_ag_opt = st.checkbox("تضمين مؤشرات النحاس (Cu) والفضة (Ag) المساندة للذهب", value=True)
 
     st.divider()
     st.subheader("3️⃣ مفاتيح الربط (اختياري)")
@@ -746,16 +979,16 @@ with st.sidebar:
     if ee_ok:
         st.success("متصل بـ Google Earth Engine")
     else:
-        st.info("وضع التحليل الهندسي/الطيفي التقديري نشط")
+        st.info("وضع التحليل الهندسي/الطيفي التقديري للذهب نشط")
 
 
 st.markdown(
     """
     <div class="hero-banner">
-        <p class="hero-title">🛰️ منصة عبر الجبال للتعدين — الاستكشاف الرباعي والتحليل الميداني</p>
+        <p class="hero-title">🛰️ منصة عبر الجبال للتعدين — استكشاف الذهب (Au) وتحليل الـ GIS والأقمار الصناعية</p>
         <p class="hero-sub">
-            تحليل متكامل للبلوكات التعدينية عبر <b>Sentinel-2</b> و<b>ASTER</b> و<b>Sentinel-1 SAR</b> و<b>Landsat 8/9</b>
-            مع تحديد مسارات العروق وأهداف الحفر والعينات وتصدير حزم الميدان (KMZ / Excel / تقرير).
+            تحليل متكامل للبلوكات التعدينية عبر <b>Sentinel-2</b> و<b>ASTER</b> و<b>Sentinel-1 SAR</b> و<b>Landsat 8/9 + DEM</b>
+            مع تحديد مسارات العروق، نقاط الحفر والآبار، خط الحفر، نقاط العينات، وتصدير حزم الميدان (KML / Excel / تقرير).
         </p>
     </div>
     """,
@@ -822,7 +1055,7 @@ if mode_choice == "مقارنة جميع البلوكات":
     st_folium(m_all, width="100%", height=430, key="map_all_blocks")
 
     run_compare = st.button("🚀 تشغيل التحليل المقارن لجميع البلوكات", type="primary")
-    compare_key = f"cmp_{len(blocks_list)}_{scenes_per_sat}_{num_targets}_{sensitivity}_{start_date}_{end_date}"
+    compare_key = f"cmp_{len(blocks_list)}_{scenes_per_sat}_{num_targets}_{sensitivity}_{start_date}_{end_date}_{include_cu_ag_opt}"
 
     if run_compare or compare_key in st.session_state:
         if run_compare:
@@ -837,6 +1070,7 @@ if mode_choice == "مقارنة جميع البلوكات":
                         scenes_limit=scenes_per_sat,
                         num_targets=num_targets,
                         sensitivity=sensitivity,
+                        include_cu_ag=include_cu_ag_opt,
                     )
                     for b in blocks_list
                 ]
@@ -845,15 +1079,16 @@ if mode_choice == "مقارنة جميع البلوكات":
         cmp_table = []
         combined_targets = []
         combined_veins = []
+        combined_drill_line = []
         for b, an in zip(blocks_list, cmp_list):
             s = an["summary"]
             cmp_table.append(
                 {
                     "البلوك": b["name"],
-                    "أعلى تمعدن": s["max_score"],
+                    "أعلى مؤشر ذهب": s["max_score"],
                     "متوسط التمعدن": s["mean_score"],
                     "عدد العروق": s["vein_count"],
-                    "نقاط الحفر": s["drill_count"],
+                    "آبار/نقاط حفر": s["drill_count"],
                     "نقاط العينات": s["sample_count"],
                 }
             )
@@ -866,6 +1101,8 @@ if mode_choice == "مقارنة جميع البلوكات":
                 v_copy["البلوك"] = b["name"]
                 combined_veins.append(v_copy)
 
+            combined_drill_line.extend(an.get("drill_line_coords", []))
+
         st.subheader("📈 نتائج المقارنة")
         st.dataframe(pd.DataFrame(cmp_table), width="stretch", hide_index=True)
 
@@ -874,7 +1111,7 @@ if mode_choice == "مقارنة جميع البلوكات":
 
         cmp_report_md = generate_ai_geological_report(
             api_key=gemini_key,
-            title_label="مقارنة جميع البلوكات",
+            title_label="مقارنة جميع البلوكات (الذهب Au)",
             blocks_summary=blocks_list,
             analyses=cmp_list,
         )
@@ -885,9 +1122,9 @@ if mode_choice == "مقارنة جميع البلوكات":
         d_col1, d_col2, d_col3 = st.columns(3)
         with d_col1:
             st.download_button(
-                "🌍 تحميل ملف KMZ شامل",
-                data=build_kmz_bytes(blocks_list, all_targets_df, []),
-                file_name="Abbar_Al_Jibal_All_Blocks.kmz",
+                "🌍 تحميل ملف KML/KMZ شامل (بلوكات + آبار + خط حفر + عينات)",
+                data=build_kmz_bytes(blocks_list, all_targets_df, [], combined_drill_line),
+                file_name="Abbar_Al_Jibal_All_Blocks_Gold.kmz",
                 mime="application/vnd.google-earth.kmz",
                 width="stretch",
             )
@@ -919,8 +1156,8 @@ else:
     m3.metric("المحيط (كم)", f"{bm['perimeter_km']}")
     m4.metric("المركز", f"{bm['center_lat']}, {bm['center_lon']}")
 
-    run_single = st.button("🛰️ تنفيذ المسح الرباعي وتحليل العروق والأهداف", type="primary")
-    single_key = f"single_{bm['name']}_{scenes_per_sat}_{num_targets}_{sensitivity}_{start_date}_{end_date}"
+    run_single = st.button("🛰️ تنفيذ المسح الفضائي للذهب وتحليل العروق والآبار والعينات", type="primary")
+    single_key = f"single_{bm['name']}_{scenes_per_sat}_{num_targets}_{sensitivity}_{start_date}_{end_date}_{include_cu_ag_opt}"
 
     if run_single or single_key in st.session_state:
         if run_single:
@@ -934,6 +1171,7 @@ else:
                     scenes_limit=scenes_per_sat,
                     num_targets=num_targets,
                     sensitivity=sensitivity,
+                    include_cu_ag=include_cu_ag_opt,
                 )
 
         res = st.session_state[single_key]
@@ -944,10 +1182,10 @@ else:
 
         s = res["summary"]
         k1, k2, k3, k4 = st.columns(4)
-        k1.metric("أعلى درجة تمعدن", f"{s['max_score']} / 100")
+        k1.metric("أعلى مؤشر ذهب (Au)", f"{s['max_score']} / 100")
         k2.metric("متوسط التمعدن", f"{s['mean_score']}")
         k3.metric("مسارات عروق محتملة", f"{s['vein_count']}")
-        k4.metric("الأهداف الإجمالية", f"{s['drill_count'] + s['sample_count']} ({s['drill_count']} حفر / {s['sample_count']} عينات)")
+        k4.metric("الأهداف الإجمالية", f"{s['drill_count'] + s['sample_count']} ({s['drill_count']} آبار/حفر / {s['sample_count']} عينات)")
 
         m_blk = folium.Map(location=[bm["center_lat"], bm["center_lon"]], zoom_start=12, tiles=None)
         folium.TileLayer(
@@ -973,10 +1211,22 @@ else:
             ).add_to(fg_veins)
         fg_veins.add_to(m_blk)
 
-        fg_drills = folium.FeatureGroup(name="مواقع الحفر الاستكشافي")
-        fg_samples = folium.FeatureGroup(name="نقاط أخذ العينات")
+        # خط الحفر (Drill Line)
+        dl_coords = res.get("drill_line_coords", [])
+        if len(dl_coords) >= 2:
+            folium.PolyLine(
+                locations=[(lat, lon) for lon, lat in dl_coords],
+                color="#22C55E",
+                weight=3,
+                dash_array="6, 6",
+                tooltip="خط الحفر الاستكشافي (Drill Line)",
+            ).add_to(m_blk)
+
+        fg_drills = folium.FeatureGroup(name="نقاط الحفر والآبار (Drill Holes / Wells)")
+        fg_samples = folium.FeatureGroup(name="نقاط أخذ العينات (Samples)")
         for _, trow in res["targets_df"].iterrows():
-            if trow["النوع"] == "موقع حفر استكشافي":
+            score_val = trow.get("درجة_الذهب_Au", trow.get("درجة_التمعدن", "-"))
+            if "حفر" in str(trow["النوع"]):
                 folium.CircleMarker(
                     location=[trow["Lat"], trow["Lon"]],
                     radius=8,
@@ -984,13 +1234,14 @@ else:
                     fill=True,
                     fill_color="#FF2A2A",
                     fill_opacity=0.9,
-                    tooltip=f"{trow['ID']} (حفر) | درجة: {trow['درجة_التمعدن']}",
+                    tooltip=f"{trow['ID']} (بئر/حفر) | مؤشر: {score_val}",
                     popup=folium.Popup(
-                        f"<b>{trow['ID']} - موقع حفر استكشافي</b><br/>"
-                        f"الدرجة: {trow['درجة_التمعدن']}/100<br/>"
+                        f"<b>{trow['ID']} - {trow['النوع']}</b><br/>"
+                        f"مؤشر الذهب: {score_val}/100<br/>"
                         f"العمق المقترح: {trow['العمق_المقترح_م']} م<br/>"
+                        f"الزاوية: {trow.get('زاوية_الحفر', '-')}<br/>"
                         f"Lat: {trow['Lat']}, Lon: {trow['Lon']}",
-                        max_width=250,
+                        max_width=260,
                     ),
                 ).add_to(fg_drills)
             else:
@@ -1001,10 +1252,10 @@ else:
                     fill=True,
                     fill_color="#FACC15",
                     fill_opacity=0.9,
-                    tooltip=f"{trow['ID']} (عينة) | درجة: {trow['درجة_التمعدن']}",
+                    tooltip=f"{trow['ID']} (عينة) | مؤشر: {score_val}",
                     popup=folium.Popup(
                         f"<b>{trow['ID']} - نقطة أخذ عينات</b><br/>"
-                        f"الدرجة: {trow['درجة_التمعدن']}/100<br/>"
+                        f"مؤشر الذهب: {score_val}/100<br/>"
                         f"Lat: {trow['Lat']}, Lon: {trow['Lon']}",
                         max_width=250,
                     ),
@@ -1019,7 +1270,7 @@ else:
         st_folium(m_blk, width="100%", height=500, key="map_single_block")
 
         tab1, tab2, tab3, tab4 = st.tabs(
-            ["🎯 الأهداف (عينات وحفر)", "〰️ مسارات العروق", "📈 الرسوم التحليلية", "🤖 التقرير والتصدير"]
+            ["🎯 الأهداف (آبار/حفر وعينات)", "〰️ مسارات العروق وخط الحفر", "📈 الرسوم التحليلية", "🤖 التقرير والتصدير"]
         )
 
         with tab1:
@@ -1031,6 +1282,13 @@ else:
                 st.dataframe(veins_clean_df, width="stretch", hide_index=True)
             else:
                 st.info("لم يتم تكوين مسارات عروق متصلة ضمن نطاق البلوك الحالي.")
+            if len(dl_coords) >= 2:
+                dl_df = pd.DataFrame([
+                    {"ترتيب_البئر": i + 1, "Lon": c[0], "Lat": c[1]}
+                    for i, c in enumerate(dl_coords)
+                ])
+                st.caption("إحداثيات خط الحفر الاستكشافي (Drill Line) المرتبط بنقاط الحفر والآبار:")
+                st.dataframe(dl_df, width="stretch", hide_index=True)
 
         chart_png = render_analysis_chart_png(res)
         with tab3:
@@ -1039,7 +1297,7 @@ else:
         with tab4:
             report_md = generate_ai_geological_report(
                 api_key=gemini_key,
-                title_label=f"البلوك {bm['name']}",
+                title_label=f"البلوك {bm['name']} (الذهب Au)",
                 blocks_summary=[bm],
                 analyses=[res],
             )
@@ -1050,9 +1308,9 @@ else:
             c_ex1, c_ex2, c_ex3 = st.columns(3)
             with c_ex1:
                 st.download_button(
-                    "🌍 تحميل ملف KMZ (البلوك + العروق + النقاط)",
-                    data=build_kmz_bytes([bm], res["targets_df"], res["veins"]),
-                    file_name=f"Abbar_Al_Jibal_{bm['name']}.kmz",
+                    "🌍 تحميل ملف KML/KMZ (البلوك + العروق + الآبار + خط الحفر + العينات)",
+                    data=build_kmz_bytes([bm], res["targets_df"], res["veins"], dl_coords),
+                    file_name=f"Abbar_Al_Jibal_{bm['name']}_Gold_Field.kmz",
                     mime="application/vnd.google-earth.kmz",
                     width="stretch",
                 )
@@ -1078,39 +1336,41 @@ else:
                     mime="application/zip",
                     width="stretch",
                 )
+import base64
+
 # =====================================================================
-# منظومة الطبقات والتقرير الشامل الأوتوماتيكي بالذكاء الاصطناعي
+# منظومة طبقات الذهب (Au) وتحليل الـ GIS والصور الفضائية وتقرير Gemini
 # =====================================================================
 REGISTERED_LAYERS = [
     {
-        "id": "boundaries_geom",
-        "name": "الحدود والإحداثيات والهندسة (GIS)",
-        "source": "إحداثيات البلوك + المساحة والمحيط والمركز والحدود",
+        "id": "au_iron_gossan",
+        "name": "شذوذ أكاسيد الحديد والجوسان — مؤشر الذهب (Au / Sentinel-2)",
+        "source": "الأقمار الصناعية (Sentinel-2) + تحليل نطاقات الأكسدة والـ Gossan للذهب",
     },
     {
-        "id": "optical_spectral",
-        "name": "المؤشرات الطيفية والفضائية (أقمار صناعية)",
-        "source": "مخرجات المعالجة الطيفية وشذوذ المعادن والتغيرات",
+        "id": "au_ag_quartz_clay",
+        "name": "عروق الكوارتز والتغير الطيني — الذهب والفضة (Au & Ag / ASTER)",
+        "source": "الأقمار الصناعية (ASTER) + نطاقات السيليكا والطين والعروق الكوارتزية",
     },
     {
-        "id": "sar_radar",
-        "name": "الرادار والتشتت السطحي (SAR)",
-        "source": "مخرجات الرادار وتحليل الخشونة والانكسارات",
+        "id": "au_sar_structures",
+        "name": "الرادار والتراكيب والصدوع والانقطاعات (Au / Sentinel-1 SAR)",
+        "source": "الرادار SAR + استخراج الخطيات والصدوع والتقاطعات المتحكمة في الذهب",
     },
     {
-        "id": "dem_terrain",
-        "name": "الارتفاعات والتضاريس والصرف (DEM / GIS)",
-        "source": "نماذج الارتفاع الرقمي والأودية والميول",
+        "id": "au_dem_drainage_prospectivity",
+        "name": "الارتفاعات DEM وشبكة الصرف وخريطة احتمالية الذهب (Au / Landsat + DEM)",
+        "source": "نموذج الارتفاع الرقمي DEM + الأودية والميول + احتمالية الذهب المجمعة",
     },
     {
-        "id": "structural_gis",
-        "name": "التراكيب والخطوط والانقطاعات (GIS / RS)",
-        "source": "الصدوع والعروق والتقاطعات البنيوية",
+        "id": "cu_ag_companion_layers",
+        "name": "مؤشرات النحاس (Cu) والفضة (Ag) المساندة للذهب (GIS / RS)",
+        "source": "مؤشرات التغير الهيدروثيرمالي والنحاس والفضة المرافقة لتمعدن الذهب",
     },
     {
-        "id": "assays_extras",
-        "name": "نتائج التحاليل والمعلومات الإضافية",
-        "source": "بيانات أو تحاليل مضافة عند توفرها",
+        "id": "gis_boundaries_assays",
+        "name": "الحدود والإحداثيات والآبار والعينات والتحاليل الجيوكيميائية (GIS)",
+        "source": "إحداثيات البلوك والآبار والعينات وأي تحاليل أو ملاحظات ميدانية مضافة",
     },
 ]
 
@@ -1120,6 +1380,23 @@ def _ensure_ai_state():
         st.session_state.ai_layers_store = {}
     if "ai_full_report" not in st.session_state:
         st.session_state.ai_full_report = ""
+    if "ai_layer_items" not in st.session_state:
+        st.session_state.ai_layer_items = []
+    if "ai_gis_report" not in st.session_state:
+        st.session_state.ai_gis_report = ""
+    if "ai_last_blocks" not in st.session_state:
+        st.session_state.ai_last_blocks = []
+
+
+def _find_block_analysis_in_state(b_name: str) -> dict | None:
+    for _, s_val in st.session_state.items():
+        if isinstance(s_val, dict) and s_val.get("block_name") == b_name and "summary" in s_val:
+            return s_val
+        elif isinstance(s_val, list) and s_val and isinstance(s_val[0], dict) and "block_name" in s_val[0]:
+            for item in s_val:
+                if item.get("block_name") == b_name and "summary" in item:
+                    return item
+    return None
 
 
 def _serialize_block_for_ai(blk: dict) -> dict:
@@ -1134,21 +1411,15 @@ def _serialize_block_for_ai(blk: dict) -> dict:
         "bounds": blk.get("bounds", "-"),
     }
 
-    for s_key, s_val in st.session_state.items():
-        if isinstance(s_val, dict) and s_val.get("block_name") == b_name and "summary" in s_val:
-            block_payload["exploration_analysis_summary"] = s_val["summary"]
-            if isinstance(s_val.get("targets_df"), pd.DataFrame) and not s_val["targets_df"].empty:
-                block_payload["top_targets"] = s_val["targets_df"].head(10).to_dict(orient="records")
-            if s_val.get("veins"):
-                block_payload["veins"] = [
-                    {k: v for k, v in vn.items() if k != "coords"} for vn in s_val["veins"]
-                ]
-            break
-        elif isinstance(s_val, list) and s_val and isinstance(s_val[0], dict) and "block_name" in s_val[0]:
-            for item in s_val:
-                if item.get("block_name") == b_name and "summary" in item:
-                    block_payload["exploration_analysis_summary"] = item["summary"]
-                    break
+    matched_an = _find_block_analysis_in_state(b_name)
+    if matched_an:
+        block_payload["exploration_analysis_summary"] = matched_an.get("summary", {})
+        if isinstance(matched_an.get("targets_df"), pd.DataFrame) and not matched_an["targets_df"].empty:
+            block_payload["top_targets"] = matched_an["targets_df"].head(10).to_dict(orient="records")
+        if matched_an.get("veins"):
+            block_payload["veins"] = [
+                {k: v for k, v in vn.items() if k != "coords"} for vn in matched_an["veins"]
+            ]
 
     return block_payload
 
@@ -1181,11 +1452,187 @@ def build_layers_bundle(target_blocks: list[dict], extra_notes: str = "") -> lis
     return bundle
 
 
+def build_printable_arabic_html_report(
+    block_titles: str,
+    ai_report_md: str,
+    gis_report_md: str,
+    layer_items: list[dict],
+) -> bytes:
+    """
+    ينشئ ملف HTML عربي منسق بالكامل (RTL) يضم التقرير الرئيسي، تحليل الـ GIS،
+    وصور كل طبقة أسفل تحليلها مباشرة، ويمكن فتحه في المتصفح وحفظه كـ PDF عربي واضح 100%.
+    """
+    def md_to_simple_html(txt: str) -> str:
+        out_lines = []
+        for ln in (txt or "").splitlines():
+            s = ln.strip()
+            if not s:
+                continue
+            s_esc = escape(s)
+            if s.startswith("### "):
+                out_lines.append(f"<h4>{escape(s[4:])}</h4>")
+            elif s.startswith("## "):
+                out_lines.append(f"<h3>{escape(s[3:])}</h3>")
+            elif s.startswith("# "):
+                out_lines.append(f"<h2>{escape(s[2:])}</h2>")
+            elif s.startswith("- ") or s.startswith("* "):
+                out_lines.append(f"<li>{escape(s[2:])}</li>")
+            else:
+                out_lines.append(f"<p>{s_esc}</p>")
+        return "\n".join(out_lines)
+
+    cards_html = []
+    for item in layer_items or []:
+        b64_img = base64.b64encode(item["png"]).decode("ascii") if item.get("png") else ""
+        img_tag = (
+            f'<div class="img-box"><img src="data:image/png;base64,{b64_img}" alt="{escape(item.get("ar_name", ""))}"/></div>'
+            if b64_img
+            else ""
+        )
+        cards_html.append(
+            f"""
+            <div class="layer-card">
+                <div class="layer-header">
+                    <span class="sat-badge">{escape(item.get("sat", ""))}</span>
+                    <strong>{escape(item.get("ar_name", ""))}</strong>
+                    <span class="val-badge">المتوسط: {escape(str(item.get("avg_val", "-")))}</span>
+                </div>
+                <p class="gis-text"><b>تحليل الـ GIS للصورة:</b> {escape(item.get("gis_note", ""))}</p>
+                {img_tag}
+            </div>
+            """
+        )
+
+    html_doc = f"""<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8" />
+<title>تقرير عبر الجبال للتعدين — الذهب والـ GIS</title>
+<style>
+  body {{
+    font-family: "Segoe UI", Tahoma, Arial, sans-serif;
+    background: #f8fafc;
+    color: #0f172a;
+    margin: 0;
+    padding: 24px;
+    line-height: 1.75;
+  }}
+  .page {{
+    max-width: 960px;
+    margin: auto;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 28px 32px;
+  }}
+  .banner {{
+    border-right: 6px solid #d4af37;
+    background: #0f172a;
+    color: #f8fafc;
+    padding: 18px 22px;
+    border-radius: 8px;
+    margin-bottom: 22px;
+  }}
+  .banner h1 {{
+    margin: 0 0 6px 0;
+    font-size: 20px;
+    color: #f3d26b;
+  }}
+  .meta {{
+    font-size: 13px;
+    color: #cbd5e1;
+  }}
+  h2, h3, h4 {{
+    color: #1e293b;
+    margin-top: 20px;
+  }}
+  .layer-card {{
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin-bottom: 18px;
+    background: #ffffff;
+    page-break-inside: avoid;
+  }}
+  .layer-header {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+    margin-bottom: 8px;
+  }}
+  .sat-badge {{
+    background: #fef3c7;
+    color: #92400e;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: bold;
+  }}
+  .val-badge {{
+    background: #e2e8f0;
+    color: #0f172a;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+  }}
+  .gis-text {{
+    margin: 6px 0 12px 0;
+    color: #334155;
+    font-size: 14px;
+  }}
+  .img-box {{
+    text-align: center;
+  }}
+  .img-box img {{
+    max-width: 100%;
+    height: auto;
+    border-radius: 8px;
+    border: 1px solid #e2e8f0;
+  }}
+  @media print {{
+    body {{ background: #ffffff; padding: 0; }}
+    .page {{ border: none; padding: 10px; }}
+  }}
+</style>
+</head>
+<body>
+  <div class="page">
+    <div class="banner">
+      <h1>شركة عبر الجبال للتعدين — تقرير استكشاف الذهب (Au) وتحليل الـ GIS والأقمار الصناعية</h1>
+      <div class="meta">التاريخ: {REPORT_DATE_STR} | البلوكات: {escape(block_titles)}</div>
+    </div>
+
+    <section>
+      {md_to_simple_html(ai_report_md)}
+    </section>
+
+    <hr style="margin: 24px 0; border: none; border-top: 1px solid #cbd5e1;" />
+
+    <section>
+      {md_to_simple_html(gis_report_md)}
+    </section>
+
+    <hr style="margin: 24px 0; border: none; border-top: 1px solid #cbd5e1;" />
+
+    <section>
+      <h3>صور طبقات الأقمار الصناعية وتحليل الـ GIS لكل طبقة</h3>
+      {"".join(cards_html)}
+    </section>
+  </div>
+</body>
+</html>
+"""
+    return html_doc.encode("utf-8")
+
+
 def generate_automatic_ai_report(
     api_key: str,
     mode_label: str,
     target_blocks: list[dict],
     extra_notes: str = "",
+    gis_report_context: str = "",
+    layer_items_context: list[dict] | None = None,
 ) -> str:
     if not HAS_GENAI:
         return "⚠️ مكتبة `google-genai` غير مثبتة. أضف `google-genai` إلى `requirements.txt`."
@@ -1197,41 +1644,55 @@ def generate_automatic_ai_report(
     try:
         client = genai.Client(api_key=effective_key)
         bundles = build_layers_bundle(target_blocks, extra_notes)
+        layers_meta = [
+            {
+                "sat": it.get("sat"),
+                "ar_name": it.get("ar_name"),
+                "avg_val": it.get("avg_val"),
+                "gis_note": it.get("gis_note"),
+            }
+            for it in (layer_items_context or [])
+        ]
 
         prompt = f"""
-أنت محرك تحليل آلي متخصص في بيانات الأقمار الصناعية والـ GIS والاستشعار عن بُعد والمسح الجيولوجي الأولي لشركة (عبر الجبال للتعدين).
-اكتب تقريراً شاملاً ومنظماً وواضحاً باللغة العربية دفعة واحدة بناءً على المعطيات أدناه.
+أنت محرك تحليل آلي متخصص في بيانات الأقمار الصناعية والـ GIS والاستشعار عن بُعد واستكشاف الذهب (Au) مع مراعاة النحاس (Cu) والفضة (Ag) لشركة (عبر الجبال للتعدين).
+اكتب تقريراً شاملاً ومنظماً وواضحاً باللغة العربية السليمة إملائياً دفعة واحدة بتاريخ ({REPORT_DATE_STR}) بناءً على المعطيات أدناه.
 
 قواعد صارمة:
+- اكتب الترويسة في البداية متضمنة شركة (عبر الجبال للتعدين) والتاريخ الصريح ({REPORT_DATE_STR}) واسم البلوك أو البلوكات.
+- راجع اللغة العربية والإملاء بدقة وتجنّب أي أخطاء مطبعية أو كلمات غير مقصودة، واكتب عدد الطبقات الفعلي كما هو ({len(REGISTERED_LAYERS)} طبقات).
 - اعتمد فقط على الإحداثيات والحدود والمساحات والطبقات ونتائج التحليل الفعلية المرسلة.
-- لأي طبقة حالتها "غير مرفوع بعد" أو لا تحتوي على بيانات فعلية، وضّح صراحةً أنها بانتظار تغذية بيانات الطبقات أو تحقق ميداني، ولا تخترع أرقاماً أو نتائج غير موجودة.
+- لأي طبقة حالتها "غير مرفوع بعد" أو لا تحتوي على بيانات فعلية، وضّح صراحةً أنها بانتظار تغذية بيانات الطبقات أو تحقق ميداني، ولا تخترع أرقاماً أو نتائج أو تحاليل مختبرية غير موجودة.
+- اجعل التركيز الأساسي على الذهب (Au) مع توضيح مؤشرات النحاس والفضة المرافقة، وادمج قراءة صور الأقمار الصناعية وتحليل الـ GIS لكل طبقة.
 - إذا كان هناك أكثر من بلوك، قدّم مقارنة واضحة ومباشرة بين البلوكات المختارة.
 
 وضع العمل الحالي: {mode_label}
 عدد الطبقات المسجلة: {len(REGISTERED_LAYERS)}
 
+ملخص مخرجات صور الأقمار وتحليل الـ GIS:
+{json.dumps(layers_meta, ensure_ascii=False, indent=2)}
+
+تقرير الـ GIS الأولي:
+{gis_report_context}
+
 البيانات والطبقات:
 {json.dumps(bundles, ensure_ascii=False, indent=2)}
 
 اكتب التقرير بالأقسام التالية:
-1. الملخص التنفيذي
+1. الملخص التنفيذي (مع التركيز على الذهب Au وتاريخ {REPORT_DATE_STR})
 2. تحليل البلوك / المقارنة بين البلوكات
-3. قراءة الطبقات المسجلة (GIS، المؤشرات الطيفية، الرادار SAR، الارتفاعات DEM، التراكيب، والتحاليل/الإضافات)
-4. الفجوات البيانية وتوصيات الخطوات التالية
+3. قراءة الطبقات المسجلة وتحليل صور الأقمار والـ GIS لكل طبقة (الذهب Au، الكوارتز والطين Au/Ag، الرادار والصدوع SAR، الارتفاعات والتصريف DEM، النحاس والفضة Cu/Ag، والحدود والآبار والعينات)
+4. الفجوات البيانية وتوصيات الخطوات الميدانية والحفر والآبار
 """
 
-        response = client.models.generate_content(
-            model=GEMINI_MODEL_NAME,
-            contents=prompt,
-        )
-        return response.text or "لم يتم إرجاع نص من النموذج."
+        return _call_gemini_with_retry(client, prompt)
     except Exception as e:
         return f"⚠️ تعذر توليد التقرير من Gemini AI: {e}"
 
 
 _ensure_ai_state()
 st.divider()
-st.subheader("⚡ منظومة الطبقات والتقرير الشامل الأوتوماتيكي بالذكاء الاصطناعي")
+st.subheader("⚡ منظومة طبقات الذهب والـ GIS وتقرير Gemini والصور وملف KML")
 
 st.text_input(
     "مفتاح Gemini AI (يُقرأ تلقائياً من Secrets أو يمكنك لصقه هنا):",
@@ -1261,7 +1722,8 @@ picked_names = st.multiselect(
 active_blocks = [all_metrics_map[n] for n in picked_names if n in all_metrics_map]
 
 st.caption(
-    f"الوضع الحالي: **{mode_choice}** | عدد الطبقات المسجلة: **{len(REGISTERED_LAYERS)}** | "
+    f"التاريخ المعتمد: **{REPORT_DATE_STR}** | الوضع الحالي: **{mode_choice}** | "
+    f"عدد الطبقات المسجلة: **{len(REGISTERED_LAYERS)}** | "
     f"البلوكات المستهدفة: **{', '.join([b['name'] for b in active_blocks]) if active_blocks else 'لا يوجد بلوك محدد'}**"
 )
 
@@ -1292,22 +1754,116 @@ if len(active_blocks) == 1:
             block_store[chosen_layer["id"]] = updated_val
             st.success(f"تم حفظ بيانات طبقة ({chosen_layer['name']}) للبلوك {sole_block['name']}.")
 
-if st.button("🚀 تشغيل التحليل وإصدار التقرير الشامل تلقائياً", type="primary", width="stretch"):
+if st.button("🚀 تشغيل التحليل وإصدار تقرير Gemini والصور والـ GIS وملف KML", type="primary", width="stretch"):
     if not active_blocks:
         st.warning("أضف أو حدّد بلوكاً واحداً على الأقل أولاً.")
     else:
-        with st.spinner("جاري قراءة الطبقات وتحليل البيانات وإعداد التقرير الشامل..."):
+        with st.spinner("جاري استخراج صور الطبقات وتحليل الـ GIS وإعداد التقرير الشامل..."):
+            lead_block = active_blocks[0]
+            matched_an = _find_block_analysis_in_state(lead_block["name"])
+            if matched_an is None:
+                matched_an = run_advanced_exploration_analysis(
+                    geom=lead_block["geometry"],
+                    block_name=lead_block["name"],
+                    ee_connected=ee_ok,
+                    start_str=str(start_date),
+                    end_str=str(end_date),
+                    scenes_limit=scenes_per_sat,
+                    num_targets=num_targets,
+                    sensitivity=sensitivity,
+                    include_cu_ag=include_cu_ag_opt,
+                )
+
+            layer_items, gis_rep = generate_satellite_layer_images_and_gis(matched_an, lead_block)
+            st.session_state.ai_layer_items = layer_items
+            st.session_state.ai_gis_report = gis_rep
+            st.session_state.ai_last_blocks = active_blocks
             st.session_state.ai_full_report = generate_automatic_ai_report(
-                final_gemini_key, mode_choice, active_blocks, extra_gis_input
+                final_gemini_key,
+                mode_choice,
+                active_blocks,
+                extra_gis_input,
+                gis_report_context=gis_rep,
+                layer_items_context=layer_items,
             )
 
 if st.session_state.ai_full_report:
-    st.markdown("### 📑 التقرير التحليلي الشامل")
+    st.markdown("### 📑 التقرير التحليلي الشامل (Gemini AI)")
     st.markdown(st.session_state.ai_full_report)
-    st.download_button(
-        label="⬇️ تحميل التقرير الشامل (.md)",
-        data=st.session_state.ai_full_report,
-        file_name="AI_Comprehensive_Report.md",
-        mime="text/markdown",
-        width="stretch",
+
+    if st.session_state.ai_gis_report:
+        st.markdown("### 🗺️ تقرير الـ GIS المبني على صور الأقمار الصناعية")
+        st.markdown(st.session_state.ai_gis_report)
+
+    if st.session_state.ai_layer_items:
+        st.markdown("### 🛰️ صور طبقات الأقمار الصناعية وتحليل كل طبقة")
+        for l_item in st.session_state.ai_layer_items:
+            st.markdown(f"**{l_item['ar_name']}** — المتوسط: `{l_item['avg_val']}`")
+            st.caption(f"تحليل الـ GIS: {l_item['gis_note']}")
+            if l_item.get("png"):
+                st.image(l_item["png"], width="stretch")
+            st.divider()
+
+    last_blks = st.session_state.get("ai_last_blocks") or active_blocks or blocks_list
+    primary_blk = last_blks[0] if last_blks else blocks_list[0]
+    p_an = _find_block_analysis_in_state(primary_blk["name"])
+    if p_an is None:
+        p_an = run_advanced_exploration_analysis(
+            geom=primary_blk["geometry"],
+            block_name=primary_blk["name"],
+            ee_connected=ee_ok,
+            start_str=str(start_date),
+            end_str=str(end_date),
+            scenes_limit=scenes_per_sat,
+            num_targets=num_targets,
+            sensitivity=sensitivity,
+            include_cu_ag=include_cu_ag_opt,
+        )
+
+    blks_title_str = ", ".join([b["name"] for b in last_blks])
+    html_report_bytes = build_printable_arabic_html_report(
+        block_titles=blks_title_str,
+        ai_report_md=st.session_state.ai_full_report,
+        gis_report_md=st.session_state.ai_gis_report,
+        layer_items=st.session_state.ai_layer_items,
     )
+
+    # بناء ملف KML صريح للفتح المباشر في Google Earth
+    kml_zip_bytes = build_kmz_bytes(
+        last_blks,
+        p_an.get("targets_df", pd.DataFrame()),
+        p_an.get("veins", []),
+        p_an.get("drill_line_coords", []),
+    )
+    raw_kml_bytes = b""
+    try:
+        with zipfile.ZipFile(io.BytesIO(kml_zip_bytes), "r") as zf:
+            raw_kml_bytes = zf.read("doc.kml")
+    except Exception:
+        raw_kml_bytes = kml_zip_bytes
+
+    ex_c1, ex_c2, ex_c3 = st.columns(3)
+    with ex_c1:
+        st.download_button(
+            label="📄 تحميل التقرير العربي الكامل بالصور والـ GIS (HTML -> PDF)",
+            data=html_report_bytes,
+            file_name=f"Abbar_Al_Jibal_Gold_GIS_Report_{REPORT_DATE_STR}.html",
+            mime="text/html",
+            width="stretch",
+        )
+    with ex_c2:
+        st.download_button(
+            label="🌍 تحميل ملف KML لـ Google Earth (بلوك + عروق + آبار + خط حفر + عينات)",
+            data=raw_kml_bytes,
+            file_name=f"Abbar_Al_Jibal_Gold_Targets_Wells_DrillLine_{REPORT_DATE_STR}.kml",
+            mime="application/vnd.google-earth.kml+xml",
+            width="stretch",
+        )
+    with ex_c3:
+        st.download_button(
+            label="⬇️ تحميل التقرير النصي (.md)",
+            data=st.session_state.ai_full_report,
+            file_name=f"AI_Comprehensive_Report_{REPORT_DATE_STR}.md",
+            mime="text/markdown",
+            width="stretch",
+        )
