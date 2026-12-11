@@ -1637,22 +1637,154 @@ def _serialize_block_for_ai(blk: dict) -> dict:
     return block_payload
 
 
+from google.genai import types
+
+
+def _auto_layer_summary_from_analysis(layer_id: str, an: dict | None) -> str | None:
+    if not an or not isinstance(an.get("summary"), dict):
+        return None
+    s = an["summary"]
+    mapping = {
+        "l01_iron_gossan": f"متوسط مؤشر أكاسيد الحديد والجوسان: {s.get('avg_iron', '-')}",
+        "l02_clay_hydroxyl": f"متوسط مؤشر المعادن الطينية والهيدروكسيل: {s.get('avg_clay', '-')}",
+        "l03_phyllic": f"متوسط مؤشر التحول الفيليكي (سيريسيت/مسكوفيت): {s.get('avg_phyllic', '-')}",
+        "l04_propylitic": f"متوسط مؤشر التحول البروبيليتي (كلوريت/إبيدوت): {s.get('avg_propylitic', '-')}",
+        "l05_silica_quartz": f"متوسط مؤشر السيليكا والكوارتز: {s.get('avg_quartz', '-')}",
+        "l06_lineaments": f"عدد العروق/الخطيات المستخرجة: {s.get('vein_count', 0)} | متوسط الرادار/الخطيات: {s.get('avg_sar', '-')}",
+        "l07_hillshade": f"متوسط تظليل التضاريس (Hillshade): {s.get('avg_hillshade', '-')}",
+        "l08_slope_aspect": f"متوسط الانحدار: {s.get('avg_slope', '-')} | متوسط الصرف/الأودية: {s.get('avg_drainage', '-')}",
+        "l09_sar": f"متوسط مؤشر الرادار Sentinel-1 SAR: {s.get('avg_sar', '-')}",
+        "l10_fcc": f"متوسط مؤشر الألوان الكاذبة (FCC): {s.get('avg_fcc', '-')}",
+        "l11_pca": f"متوسط مكون التحليل الأساسي (PCA): {s.get('avg_pca', '-')}",
+        "l12_ndvi_mask": f"متوسط معامل قناع الغطاء النباتي (NDVI Mask): {s.get('avg_ndvi_mask', '-')}",
+        "l13_concessions": f"متوسط مؤشر القطاع/البلوك: {s.get('avg_concessions', '-')}",
+        "l14_au_prospectivity": f"أعلى مؤشر ذهب (Au): {s.get('max_score', '-')} | المتوسط: {s.get('mean_score', '-')}",
+    }
+    return mapping.get(layer_id)
+
+
 def build_layers_bundle(target_blocks: list[dict], extra_notes: str = "") -> list[dict]:
     _ensure_ai_state()
     bundle = []
     for blk in target_blocks:
         b_name = blk["name"]
+        matched_an = _find_block_analysis_in_state(b_name)
         saved_layers = st.session_state.ai_layers_store.get(b_name, {})
         layers_payload = []
         for lyr in REGISTERED_LAYERS:
             lid = lyr["id"]
-            val = str(saved_layers.get(lid, "")).strip()
+            manual_val = str(saved_layers.get(lid, "")).strip()
+            auto_val = _auto_layer_summary_from_analysis(lid, matched_an)
+            combined_val = manual_val or auto_val
             layers_payload.append({
                 "layer_id": lid,
                 "layer_name": lyr["name"],
                 "source": lyr["source"],
-                "status": "متوفر" if val else "غير مرفوع بعد",
-                "content": val if val else None,
+                "status": "متوفر (مدخل يدوي)" if manual_val else ("متوفر من التحليل الفضائي/الـ GIS" if auto_val else "غير مرفوع بعد"),
+                "content": combined_val if combined_val else None,
+            })
+
+        item_data = {
+            "block": _serialize_block_for_ai(blk),
+            "registered_layers": layers_payload,
+        }
+        if extra_notes.strip():
+            item_data["additional_gis_or_remote_sensing_input"] = extra_notes.strip()
+        bundle.append(item_data)
+    return bundle
+
+
+def generate_automatic_ai_report(
+    api_key: str,
+    mode_label: str,
+    target_blocks: list[dict],
+    extra_notes: str = "",
+    gis_report_context: str = "",
+    layer_items_context: list[dict] | None = None,
+) -> str:
+    if not HAS_GENAI:
+        return "⚠️ مكتبة `google-genai` غير مثبتة. أضف `google-genai` إلى `requirements.txt`."
+
+    effective_key = resolve_gemini_api_key(api_key)
+    if not effective_key:
+        return "⚠️ أدخل مفتاح `GEMINI_API_KEY` في الخانة المخصصة أو في `Secrets` لتشغيل التقرير."
+
+    try:
+        client = genai.Client(api_key=effective_key)
+        bundles = build_layers_bundle(target_blocks, extra_notes)
+        layers_meta = [
+            {
+                "sat": it.get("sat"),
+                "ar_name": it.get("ar_name"),
+                "avg_val": it.get("avg_val"),
+                "gis_note": it.get("gis_note"),
+            }
+            for it in (layer_items_context or [])
+        ]
+
+        prompt = f"""
+أنت محرك تحليل آلي متخصص في بيانات الأقمار الصناعية والـ GIS والاستشعار عن بُعد واستكشاف الذهب (Au) مع مراعاة النحاس (Cu) والفضة (Ag) لشركة (عبر الجبال للتعدين).
+اكتب تقريراً شاملاً ومنظماً وواضحاً باللغة العربية السليمة إملائياً دفعة واحدة بتاريخ ({REPORT_DATE_STR}) بناءً على المعطيات والصور المرفقة أدناه.
+
+قواعد صارمة:
+- اكتب الترويسة في البداية متضمنة شركة (عبر الجبال للتعدين) والتاريخ الصريح ({REPORT_DATE_STR}) واسم البلوك أو البلوكات.
+- راجع اللغة العربية والإملاء بدقة وتجنّب أي أخطاء مطبعية أو كلمات غير مقصودة، واكتب عدد الطبقات الفعلي كما هو ({len(REGISTERED_LAYERS)} طبقة).
+- اعتمد فقط على الإحداثيات والحدود والمساحات والطبقات ونتائج التحليل والصور الفعلية المرسلة، ووضّح أن القيم الحالية مستخرجة من التحليل التقديري/الـ GIS وتحتاج تحققاً ميدانياً أو ربط GEE لرفع الدقة الميدانية.
+- اجعل التركيز الأساسي على الذهب (Au) مع توضيح مؤشرات النحاس والفضة المرافقة، وادمج مخرجات المحركات الثلاثة (الرؤية الحاسوبية، التحليل الجيولوجي، والتخطيط الميداني) وقراءة الصور المرفقة وتحليل الـ GIS.
+- إذا كان هناك أكثر من بلوك، قدّم مقارنة واضحة ومباشرة بين البلوكات المختارة.
+
+وضع العمل الحالي: {mode_label}
+عدد الطبقات المسجلة: {len(REGISTERED_LAYERS)}
+
+ملخص مخرجات صور الأقمار وتحليل الـ GIS:
+{json.dumps(layers_meta, ensure_ascii=False, indent=2)}
+
+تقرير الـ GIS الأولي:
+{gis_report_context}
+
+البيانات والطبقات والمحركات الثلاثة:
+{json.dumps(bundles, ensure_ascii=False, indent=2)}
+
+اكتب التقرير بالأقسام التالية:
+1. الملخص التنفيذي (مع التركيز على الذهب Au وتاريخ {REPORT_DATE_STR})
+2. تحليل البلوك / المقارنة بين البلوكات ومخرجات المحركات الثلاثة
+3. قراءة الطبقات الـ 14 وتحليل الصور المرفقة والـ GIS
+4. الفجوات البيانية وتوصيات الخطوات الميدانية والحفر والآبار والمرافق التخطيطية
+"""
+
+        contents_payload = [prompt]
+        for it in (layer_items_context or []):
+            if it.get("png"):
+                contents_payload.append(
+                    types.Part.from_bytes(data=it["png"], mime_type="image/png")
+                )
+
+        models_to_try = [
+            GEMINI_MODEL_NAME,
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+        ]
+        last_err = None
+        for m_name in models_to_try:
+            for attempt in range(2):
+                try:
+                    response = client.models.generate_content(
+                        model=m_name,
+                        contents=contents_payload,
+                    )
+                    if response and response.text and response.text.strip():
+                        return response.text.strip()
+                except Exception as e:
+                    last_err = e
+                    err_str = str(e)
+                    if "503" in err_str or "UNAVAILABLE" in err_str or "429" in err_str:
+                        time.sleep(1.5 * (attempt + 1))
+                        continue
+                    break
+        raise RuntimeError(f"تعذر الاتصال بـ Gemini حالياً: {last_err}")
+    except Exception as e:
+        return f"⚠️ تعذر توليد التقرير من Gemini AI: {e}"
+
             })
 
         item_data = {
