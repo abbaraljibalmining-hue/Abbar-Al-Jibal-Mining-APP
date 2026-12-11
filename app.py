@@ -5,6 +5,7 @@ import math
 import os
 import re
 import time
+import urllib.request
 import zipfile
 from datetime import date, timedelta
 from html import escape
@@ -14,6 +15,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import streamlit as st
+from PIL import Image
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon
 from shapely.ops import unary_union
 from streamlit_folium import st_folium
@@ -444,6 +446,159 @@ def try_init_earth_engine() -> bool:
     return False
 
 
+def _geom_to_ee_geometry(geom):
+    if not HAS_EE or geom is None or geom.is_empty:
+        return None
+    try:
+        mapping = geom.__geo_interface__
+        g_type = mapping.get("type")
+        coords = mapping.get("coordinates")
+        if g_type == "Polygon":
+            return ee.Geometry.Polygon(coords)
+        if g_type == "MultiPolygon":
+            return ee.Geometry.MultiPolygon(coords)
+    except Exception:
+        pass
+    return None
+
+
+def _download_png_from_url(url: str, timeout: int = 20) -> bytes | None:
+    if not url:
+        return None
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = resp.read()
+            if data and len(data) > 500:
+                img = Image.open(io.BytesIO(data)).convert("RGB")
+                out = io.BytesIO()
+                img.save(out, format="PNG")
+                out.seek(0)
+                return out.getvalue()
+    except Exception:
+        return None
+    return None
+
+
+def fetch_real_gee_layer_images(
+    geom,
+    ee_connected: bool,
+    start_str: str,
+    end_str: str,
+) -> list[dict]:
+    if not (ee_connected and HAS_EE):
+        return []
+
+    ee_geom = _geom_to_ee_geometry(geom)
+    if ee_geom is None:
+        return []
+
+    real_items = []
+    try:
+        s2_col = (
+            ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+            .filterBounds(ee_geom)
+            .filterDate(start_str, end_str)
+            .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 35))
+        )
+        s2_count = s2_col.size().getInfo()
+        if s2_count and s2_count > 0:
+            s2_img = s2_col.median().clip(ee_geom)
+
+            true_url = s2_img.getThumbURL({
+                "bands": ["B4", "B3", "B2"],
+                "min": 200,
+                "max": 3500,
+                "gamma": 1.2,
+                "dimensions": 700,
+            })
+            true_png = _download_png_from_url(true_url)
+            if true_png:
+                real_items.append({
+                    "key": "gee_true_color",
+                    "sat": "Sentinel-2 (True Color - GEE)",
+                    "ar_name": "صورة طبيعية فضائية حقيقية للموقع (Sentinel-2 B4/B3/B2)",
+                    "title": "Sentinel-2 True Color Imagery",
+                    "avg_val": f"{s2_count} مشهد",
+                    "gis_note": "صورة فضائية حقيقية مقصوصة على حدود البلوك من Sentinel-2 للمعاينة البصرية للتضاريس والأودية والسطح.",
+                    "png": true_png,
+                    "is_real_satellite": True,
+                })
+
+            iron_idx = s2_img.normalizedDifference(["B11", "B2"]).rename("iron")
+            iron_url = iron_idx.getThumbURL({
+                "min": -0.2,
+                "max": 0.4,
+                "palette": ["1e293b", "f59e0b", "dc2626"],
+                "dimensions": 700,
+            })
+            iron_png = _download_png_from_url(iron_url)
+            if iron_png:
+                real_items.append({
+                    "key": "gee_iron_oxide",
+                    "sat": "Sentinel-2 (Iron/Gossan - GEE)",
+                    "ar_name": "طبقة أكاسيد الحديد والجوسان الحقيقية (Sentinel-2)",
+                    "title": "Sentinel-2 Iron Oxide / Gossan Index",
+                    "avg_val": "GEE Live",
+                    "gis_note": "نطاق أكاسيد الحديد والجوسان المستخرج فعلياً من مشاهد Sentinel-2 ضمن الفترة الزمنية المحددة.",
+                    "png": iron_png,
+                    "is_real_satellite": True,
+                })
+
+        s1_col = (
+            ee.ImageCollection("COPERNICUS/S1_GRD")
+            .filterBounds(ee_geom)
+            .filterDate(start_str, end_str)
+            .filter(ee.Filter.eq("instrumentMode", "IW"))
+        )
+        s1_count = s1_col.size().getInfo()
+        if s1_count and s1_count > 0:
+            s1_img = s1_col.select("VV").mean().clip(ee_geom)
+            s1_url = s1_img.getThumbURL({
+                "min": -22,
+                "max": -3,
+                "palette": ["0f172a", "38bdf8", "facc15"],
+                "dimensions": 700,
+            })
+            s1_png = _download_png_from_url(s1_url)
+            if s1_png:
+                real_items.append({
+                    "key": "gee_sar_vv",
+                    "sat": "Sentinel-1 SAR (VV - GEE)",
+                    "ar_name": "صورة الرادار الاختراقي والخشونة البنيوية الحقيقية (Sentinel-1 SAR)",
+                    "title": "Sentinel-1 SAR VV Imagery",
+                    "avg_val": f"{s1_count} مشهد",
+                    "gis_note": "بيانات رادارية حقيقية من Sentinel-1 لإبراز البنية الصخرية والخطيات وخشونة السطح.",
+                    "png": s1_png,
+                    "is_real_satellite": True,
+                })
+
+        dem = ee.Image("USGS/SRTMGL1_003").clip(ee_geom)
+        hill = ee.Terrain.hillshade(dem)
+        dem_url = hill.getThumbURL({
+            "min": 0,
+            "max": 255,
+            "palette": ["1e293b", "94a3b8", "f8fafc"],
+            "dimensions": 700,
+        })
+        dem_png = _download_png_from_url(dem_url)
+        if dem_png:
+            real_items.append({
+                "key": "gee_dem_hillshade",
+                "sat": "SRTM DEM (Hillshade - GEE)",
+                "ar_name": "نموذج التظليل التضاريسي الحقيقي (SRTM DEM Hillshade)",
+                "title": "SRTM DEM Hillshade",
+                "avg_val": "DEM 30m",
+                "gis_note": "تظليل تضاريسي حقيقي من SRTM DEM لإبراز الأودية والنتوءات الصخرية والميول.",
+                "png": dem_png,
+                "is_real_satellite": True,
+            })
+    except Exception:
+        return []
+
+    return real_items
+
+
 def run_advanced_exploration_analysis(
     geom,
     block_name: str,
@@ -525,7 +680,7 @@ def run_advanced_exploration_analysis(
     grid_df = pd.DataFrame(rows).sort_values("score", ascending=False).reset_index(drop=True)
 
     selected_rows = []
-    min_sep_deg = max((maxx - minx) / max(num_targets * 1.4, 4.0), 0.004)
+    min_sep_deg = max((maxx - minx) / max(num_targets * 1.1, 3.0), 0.008)
     for _, candidate in grid_df.iterrows():
         if not any(
             math.hypot(candidate["lon"] - chosen["lon"], candidate["lat"] - chosen["lat"]) < min_sep_deg
@@ -696,69 +851,70 @@ def run_advanced_exploration_analysis(
     }
 
 
-def generate_satellite_layer_images_and_gis(res: dict, bm: dict) -> tuple[list[dict], str]:
+def generate_satellite_layer_images_and_gis(
+    res: dict,
+    bm: dict,
+    ee_connected: bool = False,
+    start_str: str = "2026-06-14",
+    end_str: str = REPORT_DATE_STR,
+) -> tuple[list[dict], str]:
     plt.rcParams["font.sans-serif"] = "DejaVu Sans"
     grid_df = res.get("grid_df")
     s = res.get("summary", {})
     b_name = bm.get("name", "Block")
-    is_sim = res.get("mode") != "earth_engine"
+    geom = bm.get("geometry")
 
-    layer_specs = [
+    real_gee_items = fetch_real_gee_layer_images(geom, ee_connected, start_str, end_str)
+    is_real_mode = bool(real_gee_items)
+
+    items = list(real_gee_items)
+
+    sim_specs = [
         {
-            "key": "hydrothermal_au",
-            "sat": "Sentinel-2 + ASTER",
-            "title": "Hydrothermal Alteration (Iron/Gossan, Quartz, Phyllic)",
-            "ar_name": "التغيرات الهيدروثيرمالية ومؤشرات الذهب (أكاسيد الحديد، الكوارتز، الفيليكي، الطين، البروبيليتي)",
+            "key": "sim_hydrothermal_au",
+            "sat": "تقديري أولي (بانتظار GEE / Raster)",
+            "title": "Simulated Hydrothermal Indices (Quartz / Gossan / Phyllic)",
+            "ar_name": "خريطة تقديرية أولية: التغيرات الهيدروثيرمالية ومؤشرات الذهب (ليست صورة قمر حية)",
             "col": "quartz",
             "cmap": "YlOrBr",
             "avg_val": s.get("avg_quartz", 0.5),
-            "gis_note": "تحديد نطاقات الكوارتز والجوسان والتحول الفيليكي والأرجيلي والبروبيليتي المرتبطة بتمعدن الذهب.",
+            "gis_note": "تقدير أولي مبني على الشبكة والخطيات لتوضيح توزيع الكوارتز والجوسان والتحول الهيدروثيرمالي لحين ربط GEE أو رفع بيانات قمرية حقيقية.",
         },
         {
-            "key": "structural_sar_dem",
-            "sat": "Sentinel-1 SAR + DEM",
-            "title": "Lineaments, SAR, Hillshade & Slope",
-            "ar_name": "التراكيب الجيولوجية والطبوغرافيا (الخطيات والصدوع، الرادار SAR، التظليل، الانحدار والأودية)",
+            "key": "sim_structural_sar_dem",
+            "sat": "تقديري أولي (بانتظار GEE / Raster)",
+            "title": "Simulated Lineaments, SAR & Slope Grid",
+            "ar_name": "خريطة تقديرية أولية: التراكيب والانحدار والخطيات (ليست صورة قمر حية)",
             "col": "sar",
             "cmap": "plasma",
             "avg_val": s.get("avg_sar", 0.5),
-            "gis_note": "ربط الصدوع والخطيات والرادار الاختراقي بمناطق الانحدار والأودية لتحديد مصائد التمعدن ومسارات الحركة.",
+            "gis_note": "تقدير أولي للخطيات والانحدار والصدوع المحتملة؛ يلزم ربط GEE أو رفع DEM/SAR حقيقي لتأكيد الملامح البنيوية.",
         },
         {
-            "key": "lithology_prospectivity",
-            "sat": "Landsat 8/9 + Sentinel-2",
-            "title": "FCC, PCA, NDVI Mask & Gold Prospectivity",
-            "ar_name": "التمييز الصخري والغطاء الأرضي وخريطة احتمالية الذهب (FCC، PCA، NDVI Mask، الاحتمالية)",
+            "key": "sim_lithology_prospectivity",
+            "sat": "تقديري أولي (بانتظار GEE / Raster)",
+            "title": "Simulated Gold Prospectivity Grid",
+            "ar_name": "خريطة تقديرية أولية: احتمالية الذهب المجمعة (ليست صورة قمر حية)",
             "col": "score",
             "cmap": "inferno",
             "avg_val": round(s.get("mean_score", 50.0) / 100.0, 2),
-            "gis_note": "دمج التمييز الصخري ومكونات PCA وتصفية الغطاء النباتي لتحديد مناطق الاحتمالية الأعلى للذهب.",
+            "gis_note": "تقدير أولي لاحتمالية الذهب (Au) يدمج المؤشرات الطيفية والتركيبية؛ يتطلب تحققاً ميدانياً وعينات ومخبراً.",
         },
     ]
 
     if s.get("include_cu_ag", True):
-        layer_specs.append({
-            "key": "cu_ag_companion",
-            "sat": "Multi-Sensor GIS",
-            "title": "Companion Copper (Cu) & Silver (Ag) Indicators",
-            "ar_name": "مؤشرات النحاس (Cu) والفضة (Ag) المساندة للذهب",
+        sim_specs.append({
+            "key": "sim_cu_ag_companion",
+            "sat": "تقديري أولي (بانتظار GEE / Raster)",
+            "title": "Simulated Companion Cu / Ag Grid",
+            "ar_name": "خريطة تقديرية أولية: مؤشرات النحاس (Cu) والفضة (Ag) المساندة (ليست صورة قمر حية)",
             "col": "cu_index",
             "cmap": "viridis",
             "avg_val": round((s.get("avg_cu", 0.5) + s.get("avg_ag", 0.5)) / 2.0, 2),
-            "gis_note": "مؤشرات استرشادية للنحاس والفضة المصاحبة لنظام التغير الهيدروثيرمالي حول الذهب.",
+            "gis_note": "مؤشرات تقديرية مساندة للنحاس والفضة حول نطاقات التغير الهيدروثيرمالي.",
         })
 
-    items = []
-    gis_lines = [
-        f"### تقرير تحليل الـ GIS المبني على صور الأقمار الصناعية — {b_name}",
-        f"- **تاريخ الإصدار:** {REPORT_DATE_STR} | **نظام الإحداثيات:** `{bm.get('crs', 'EPSG:4326 / EPSG:32636')}`",
-        f"- **طبيعة البيانات:** {'تقديرية مبنية على الهندسة والخطيات (بانتظار ربط GEE أو رفع طبقات الـ GIS الفعلية)' if is_sim else 'متصلة ببيانات الأقمار الصناعية'}",
-        f"- **أعلى مؤشر ذهب (Au):** {s.get('max_score', '-')}/100 | **المتوسط:** {s.get('mean_score', '-')}/100",
-        f"- **عروق:** {s.get('vein_count', 0)} | **نقاط حفر/آبار:** {s.get('drill_count', 0)} | **نقاط عينات:** {s.get('sample_count', 0)}",
-        "",
-    ]
-
-    for spec in layer_specs:
+    for spec in sim_specs:
         fig, ax = plt.subplots(figsize=(6.4, 4.4), dpi=140)
         fig.patch.set_facecolor("#0f172a")
         ax.set_facecolor("#1e293b")
@@ -803,7 +959,7 @@ def generate_satellite_layer_images_and_gis(res: dict, bm: dict) -> tuple[list[d
                     )
                     ax.legend(loc="upper right", fontsize=7.5, facecolor="#0f172a", labelcolor="#f8fafc")
 
-        ax.set_title(f"{spec['sat']} — {spec['title']}", color="#f8fafc", fontsize=9.5, pad=8)
+        ax.set_title(f"{spec['sat']} — {spec['title']}", color="#f8fafc", fontsize=8.8, pad=8)
         ax.set_xlabel("Longitude", color="#cbd5e1", fontsize=8)
         ax.set_ylabel("Latitude", color="#cbd5e1", fontsize=8)
         ax.tick_params(colors="#cbd5e1", labelsize=7.5)
@@ -813,7 +969,6 @@ def generate_satellite_layer_images_and_gis(res: dict, bm: dict) -> tuple[list[d
         plt.savefig(buf, format="png", facecolor=fig.get_facecolor())
         plt.close(fig)
         buf.seek(0)
-        png_bytes = buf.getvalue()
 
         items.append({
             "key": spec["key"],
@@ -822,14 +977,22 @@ def generate_satellite_layer_images_and_gis(res: dict, bm: dict) -> tuple[list[d
             "title": spec["title"],
             "avg_val": spec["avg_val"],
             "gis_note": spec["gis_note"],
-            "png": png_bytes,
+            "png": buf.getvalue(),
+            "is_real_satellite": False,
         })
 
-        gis_lines.append(f"#### {spec['ar_name']}")
-        gis_lines.append(f"- **المصدر:** {spec['sat']} | **المتوسط المسجل:** `{spec['avg_val']}`")
-        gis_lines.append(f"- **قراءة الـ GIS:** {spec['gis_note']}")
-        if is_sim:
-            gis_lines.append("- **تنبيه الدقة:** قراءة تقديرية أولية؛ يلزم التحقق الميداني ورفع بيانات الأقمار/الـ GIS الفعلية لتأكيد التمركز الذهبي.")
+    gis_lines = [
+        f"### تقرير تحليل الـ GIS والصور الفضائية — {b_name}",
+        f"- **تاريخ الإصدار:** {REPORT_DATE_STR} | **نظام الإحداثيات:** `{bm.get('crs', 'EPSG:4326 / EPSG:32636')}`",
+        f"- **حالة الصور الفضائية:** {'متصل بـ Google Earth Engine وتم سحب صور فضائية حقيقية' if is_real_mode else 'غير متصل بـ GEE حالياً؛ الخرائط النقطية تقديرية أولية وليست صوراً فضائية حية'}",
+        f"- **أعلى مؤشر ذهب (Au):** {s.get('max_score', '-')}/100 | **المتوسط:** {s.get('mean_score', '-')}/100",
+        f"- **عروق:** {s.get('vein_count', 0)} | **نقاط حفر/آبار:** {s.get('drill_count', 0)} | **نقاط عينات:** {s.get('sample_count', 0)}",
+        "",
+    ]
+    for it in items:
+        gis_lines.append(f"#### {it['ar_name']}")
+        gis_lines.append(f"- **المصدر:** {it['sat']} | **القيمة/المرجع:** `{it['avg_val']}`")
+        gis_lines.append(f"- **قراءة الـ GIS:** {it['gis_note']}")
         gis_lines.append("")
 
     return items, "\n".join(gis_lines)
@@ -850,7 +1013,7 @@ def build_kmz_bytes(
         f"<name>{doc_name}</name>",
         "<Style id='blockTransparentStyle'>",
         "<LineStyle><color>ff37afd4</color><width>3</width></LineStyle>",
-        "<PolyStyle><color>00ffffff</color><fill>0</fill><outline>1</outline></PolyStyle>",
+        "<PolyStyle><fill>0</fill><outline>1</outline></PolyStyle>",
         "</Style>",
         "<Style id='veinLineStyle'>",
         "<LineStyle><color>ff008cff</color><width>4</width></LineStyle>",
@@ -876,7 +1039,7 @@ def build_kmz_bytes(
                 f"<name>{escape(bm['name'])}_{p_idx + 1}</name>",
                 "<styleUrl>#blockTransparentStyle</styleUrl>",
                 f"<description>Area: {bm.get('area_sqkm', '-')} km2 | Center: {bm.get('center_lat', '-')}, {bm.get('center_lon', '-')}</description>",
-                "<Polygon><outerBoundaryIs><LinearRing><coordinates>",
+                "<Polygon><tessellate>1</tessellate><outerBoundaryIs><LinearRing><coordinates>",
                 coord_str,
                 "</coordinates></LinearRing></outerBoundaryIs></Polygon>",
                 "</Placemark>",
@@ -892,7 +1055,7 @@ def build_kmz_bytes(
                 f"<name>{escape(v['Vein_ID'])} ({escape(v['الاتجاه_تقريبي'])})</name>",
                 "<styleUrl>#veinLineStyle</styleUrl>",
                 f"<description>Azimuth: {v.get('الزاوية_درجة', '-')} deg | Est. Length: {v.get('الطول_التقديري_كم', '-')} km | Score: {v.get('متوسط_التمعدن', '-')}</description>",
-                "<LineString><coordinates>",
+                "<LineString><tessellate>1</tessellate><coordinates>",
                 c_str,
                 "</coordinates></LineString>",
                 "</Placemark>",
@@ -907,7 +1070,7 @@ def build_kmz_bytes(
             "<name>DRILL-LINE-01 (مسار الربط بين الآبار)</name>",
             "<styleUrl>#drillLineStyle</styleUrl>",
             f"<description>Drill stations count: {len(drill_line_coords)} | Date: {REPORT_DATE_STR}</description>",
-            "<LineString><coordinates>",
+            "<LineString><tessellate>1</tessellate><coordinates>",
             dl_str,
             "</coordinates></LineString>",
             "</Placemark>",
@@ -926,7 +1089,7 @@ def build_kmz_bytes(
             )
             pm_xml = "\n".join([
                 "<Placemark>",
-                f"<name>{escape(str(row['ID']))} - {escape(t_type_str)}</name>",
+                f"<name>{escape(str(row['ID']))}</name>",
                 f"<description>{desc}</description>",
                 "<Point><coordinates>",
                 f"{row['Lon']},{row['Lat']},0",
@@ -969,7 +1132,7 @@ def build_kmz_bytes(
                     f"<name>{escape(corr['name'])}</name>",
                     "<styleUrl>#corridorLineStyle</styleUrl>",
                     "<description>ممر تخطيطي مقترح</description>",
-                    "<LineString><coordinates>",
+                    "<LineString><tessellate>1</tessellate><coordinates>",
                     c_coords,
                     "</coordinates></LineString>",
                     "</Placemark>",
@@ -1050,7 +1213,7 @@ def generate_ai_geological_report(
                 f"بناءً على المعطيات التالية، وحدد أولويات النزول الميداني والآبار والحفر:\n\n"
                 + "\n".join(lines)
             )
-            return _call_gemini_with_retry(client, prompt)
+            return _call_gemini_with_retry(client, [prompt])
         except Exception as e:
             lines.append(f"\n> تنبيه: تعذر استدعاء Gemini AI حالياً ({e}). تم عرض التقرير الفني الأساسي.")
 
@@ -1080,7 +1243,25 @@ with st.sidebar:
     )
 
     st.divider()
-    st.subheader("2️⃣ إعدادات التحليل الفضائي")
+    st.subheader("2️⃣ صور الموقع الميدانية الحقيقية")
+    uploaded_field_photos = st.file_uploader(
+        "ارفع صور الموقع من الميدان (PNG/JPG)",
+        type=["png", "jpg", "jpeg"],
+        accept_multiple_files=True,
+    )
+    field_photos_list = []
+    if uploaded_field_photos:
+        for f_photo in uploaded_field_photos:
+            p_bytes = f_photo.getvalue()
+            if p_bytes:
+                field_photos_list.append({
+                    "name": f_photo.name,
+                    "png": p_bytes,
+                })
+        st.caption(f"تم تجهيز {len(field_photos_list)} صورة موقع ميدانية.")
+
+    st.divider()
+    st.subheader("3️⃣ إعدادات التحليل الفضائي")
     default_end = date(2026, 12, 11)
     default_start = default_end - timedelta(days=180)
     start_date = st.date_input("من تاريخ", value=default_start)
@@ -1091,7 +1272,7 @@ with st.sidebar:
     include_cu_ag_opt = st.checkbox("تضمين مؤشرات النحاس (Cu) والفضة (Ag) المساندة للذهب", value=True)
 
     st.divider()
-    st.subheader("3️⃣ مفاتيح الربط (اختياري)")
+    st.subheader("4️⃣ مفاتيح الربط (اختياري)")
     secret_gemini = resolve_gemini_api_key()
     sidebar_gemini_input = st.text_input(
         "مفتاح Gemini AI",
@@ -1103,9 +1284,9 @@ with st.sidebar:
 
     ee_ok = try_init_earth_engine()
     if ee_ok:
-        st.success("متصل بـ Google Earth Engine")
+        st.success("متصل بـ Google Earth Engine (صور فضائية حقيقية متاحة)")
     else:
-        st.info("وضع التحليل الهندسي/الطيفي التقديري للذهب نشط")
+        st.info("وضع التقدير الأولي نشط (اربط GEE لسحب صور أقمار حية)")
 
 
 st.markdown(
@@ -1114,7 +1295,7 @@ st.markdown(
         <p class="hero-title">🛰️ منصة عبر الجبال للتعدين — استكشاف الذهب (Au) وتحليل الـ GIS والأقمار الصناعية</p>
         <p class="hero-sub">
             تحليل متكامل للبلوكات التعدينية عبر <b>Sentinel-2</b> و<b>ASTER</b> و<b>Sentinel-1 SAR</b> و<b>Landsat 8/9 + DEM</b>
-            مع تحديد مسارات العروق، نقاط الحفر والآبار، خط الحفر، نقاط العينات، وتصدير حزم الميدان (KML / Excel / تقرير).
+            مع تحديد مسارات العروق، نقاط الحفر والآبار، خط الحفر، نقاط العينات، وتصدير حزم الميدان (KML / Excel / تقرير HTML).
         </p>
     </div>
     """,
@@ -1307,9 +1488,9 @@ else:
                 )
 
         res = st.session_state[single_key]
-        if res["mode"] == "simulation":
+        if res["mode"] != "earth_engine":
             st.info(
-                "ℹ️ يتم عرض نتائج تحليلية مبنية على هندسة البلوك والتضاريس والخطيات لعدم تفعيل اتصال Google Earth Engine حالياً."
+                "ℹ️ يتم عرض نتائج تقديرية أولية مبنية على هندسة البلوك والتضاريس والخطيات (غير متصلة بـ GEE حالياً؛ يلزم ربط GEE أو رفع بيانات قمرية وتحقق ميداني)."
             )
 
         s = res["summary"]
@@ -1490,6 +1671,8 @@ def _ensure_ai_state():
         st.session_state.ai_full_report = ""
     if "ai_layer_items" not in st.session_state:
         st.session_state.ai_layer_items = []
+    if "ai_field_photos" not in st.session_state:
+        st.session_state.ai_field_photos = []
     if "ai_gis_report" not in st.session_state:
         st.session_state.ai_gis_report = ""
     if "ai_last_blocks" not in st.session_state:
@@ -1521,7 +1704,7 @@ def _run_three_engines_summary(blk: dict, an: dict) -> dict:
         "sar_lineaments_pct": round(float(s.get("avg_sar", 0.5)) * 100, 1),
         "gold_prospectivity_score": s.get("mean_score", 0.0),
         "confidence_pct": confidence_pct,
-        "mode_note": "قراءة تقديرية مبنية على البكسلات والخطيات (بانتظار ربط GEE أو رفع طبقات الـ GIS)" if is_sim else "متصل بالمنصة الفضائية",
+        "mode_note": "قراءة تقديرية أولية مبنية على الشبكة والخطيات (يلزم ربط GEE أو رفع بيانات وتحقق ميداني)" if is_sim else "متصل بالمنصة الفضائية",
     }
 
     engine_2_geo = {
@@ -1579,20 +1762,20 @@ def _auto_layer_summary_from_analysis(layer_id: str, an: dict | None) -> str | N
         return None
     s = an["summary"]
     mapping = {
-        "l01_iron_gossan": f"متوسط مؤشر أكاسيد الحديد والجوسان: {s.get('avg_iron', '-')}",
-        "l02_clay_hydroxyl": f"متوسط مؤشر المعادن الطينية والهيدروكسيل: {s.get('avg_clay', '-')}",
-        "l03_phyllic": f"متوسط مؤشر التحول الفيليكي (سيريسيت/مسكوفيت): {s.get('avg_phyllic', '-')}",
-        "l04_propylitic": f"متوسط مؤشر التحول البروبيليتي (كلوريت/إبيدوت): {s.get('avg_propylitic', '-')}",
-        "l05_silica_quartz": f"متوسط مؤشر السيليكا والكوارتز: {s.get('avg_quartz', '-')}",
-        "l06_lineaments": f"عدد العروق/الخطيات المستخرجة: {s.get('vein_count', 0)} | متوسط الرادار/الخطيات: {s.get('avg_sar', '-')}",
-        "l07_hillshade": f"متوسط تظليل التضاريس (Hillshade): {s.get('avg_hillshade', '-')}",
-        "l08_slope_aspect": f"متوسط الانحدار: {s.get('avg_slope', '-')} | متوسط الصرف/الأودية: {s.get('avg_drainage', '-')}",
-        "l09_sar": f"متوسط مؤشر الرادار Sentinel-1 SAR: {s.get('avg_sar', '-')}",
-        "l10_fcc": f"متوسط مؤشر الألوان الكاذبة (FCC): {s.get('avg_fcc', '-')}",
-        "l11_pca": f"متوسط مكون التحليل الأساسي (PCA): {s.get('avg_pca', '-')}",
-        "l12_ndvi_mask": f"متوسط معامل قناع الغطاء النباتي (NDVI Mask): {s.get('avg_ndvi_mask', '-')}",
-        "l13_concessions": f"متوسط مؤشر القطاع/البلوك: {s.get('avg_concessions', '-')}",
-        "l14_au_prospectivity": f"أعلى مؤشر ذهب (Au): {s.get('max_score', '-')} | المتوسط: {s.get('mean_score', '-')}",
+        "l01_iron_gossan": f"متوسط مؤشر أكاسيد الحديد والجوسان (تقديري أولي): {s.get('avg_iron', '-')}",
+        "l02_clay_hydroxyl": f"متوسط مؤشر المعادن الطينية والهيدروكسيل (تقديري أولي): {s.get('avg_clay', '-')}",
+        "l03_phyllic": f"متوسط مؤشر التحول الفيليكي (سيريسيت/مسكوفيت - تقديري أولي): {s.get('avg_phyllic', '-')}",
+        "l04_propylitic": f"متوسط مؤشر التحول البروبيليتي (كلوريت/إبيدوت - تقديري أولي): {s.get('avg_propylitic', '-')}",
+        "l05_silica_quartz": f"متوسط مؤشر السيليكا والكوارتز (تقديري أولي): {s.get('avg_quartz', '-')}",
+        "l06_lineaments": f"عدد العروق/الخطيات المستخرجة: {s.get('vein_count', 0)} | متوسط الرادار/الخطيات (تقديري أولي): {s.get('avg_sar', '-')}",
+        "l07_hillshade": f"متوسط تظليل التضاريس (Hillshade - تقديري أولي): {s.get('avg_hillshade', '-')}",
+        "l08_slope_aspect": f"متوسط الانحدار: {s.get('avg_slope', '-')} | متوسط الصرف/الأودية (تقديري أولي): {s.get('avg_drainage', '-')}",
+        "l09_sar": f"متوسط مؤشر الرادار Sentinel-1 SAR (تقديري أولي): {s.get('avg_sar', '-')}",
+        "l10_fcc": f"متوسط مؤشر الألوان الكاذبة (FCC - تقديري أولي): {s.get('avg_fcc', '-')}",
+        "l11_pca": f"متوسط مكون التحليل الأساسي (PCA - تقديري أولي): {s.get('avg_pca', '-')}",
+        "l12_ndvi_mask": f"متوسط معامل قناع الغطاء النباتي (NDVI Mask - تقديري أولي): {s.get('avg_ndvi_mask', '-')}",
+        "l13_concessions": f"متوسط مؤشر القطاع/البلوك (تقديري أولي): {s.get('avg_concessions', '-')}",
+        "l14_au_prospectivity": f"أعلى مؤشر ذهب (Au): {s.get('max_score', '-')} | المتوسط (تقديري أولي): {s.get('mean_score', '-')}",
     }
     return mapping.get(layer_id)
 
@@ -1614,7 +1797,7 @@ def build_layers_bundle(target_blocks: list[dict], extra_notes: str = "") -> lis
                 "layer_id": lid,
                 "layer_name": lyr["name"],
                 "source": lyr["source"],
-                "status": "متوفر (مدخل يدوي)" if manual_val else ("متوفر من التحليل الفضائي/الـ GIS" if auto_val else "غير مرفوع بعد"),
+                "status": "متوفر (مدخل يدوي)" if manual_val else ("متوفر من التحليل الأولي/الـ GIS" if auto_val else "غير مرفوع بعد"),
                 "content": combined_val if combined_val else None,
             })
 
@@ -1633,6 +1816,7 @@ def build_printable_arabic_html_report(
     ai_report_md: str,
     gis_report_md: str,
     layer_items: list[dict],
+    field_photos: list[dict] | None = None,
 ) -> bytes:
     def md_to_simple_html(txt: str) -> str:
         out_lines = []
@@ -1667,13 +1851,36 @@ def build_printable_arabic_html_report(
                 <div class="layer-header">
                     <span class="sat-badge">{escape(item.get("sat", ""))}</span>
                     <strong>{escape(item.get("ar_name", ""))}</strong>
-                    <span class="val-badge">المتوسط: {escape(str(item.get("avg_val", "-")))}</span>
+                    <span class="val-badge">المرجع: {escape(str(item.get("avg_val", "-")))}</span>
                 </div>
-                <p class="gis-text"><b>تحليل الـ GIS للصورة:</b> {escape(item.get("gis_note", ""))}</p>
+                <p class="gis-text"><b>تحليل الـ GIS:</b> {escape(item.get("gis_note", ""))}</p>
                 {img_tag}
             </div>
             """
         )
+
+    photos_html = []
+    for fp in field_photos or []:
+        if fp.get("png"):
+            b64_p = base64.b64encode(fp["png"]).decode("ascii")
+            photos_html.append(
+                f"""
+                <div class="layer-card">
+                    <div class="layer-header">
+                        <span class="sat-badge">صورة موقع ميدانية</span>
+                        <strong>{escape(fp.get("name", "صورة موقع"))}</strong>
+                    </div>
+                    <div class="img-box"><img src="data:image/png;base64,{b64_p}" alt="{escape(fp.get("name", ""))}" /></div>
+                </div>
+                """
+            )
+
+    photos_section = (
+        f'<hr style="margin: 24px 0; border: none; border-top: 1px solid #cbd5e1;" />'
+        f'<section><h3>صور الموقع الميدانية المرفقة</h3>{"".join(photos_html)}</section>'
+        if photos_html
+        else ""
+    )
 
     html_doc = f"""<!DOCTYPE html>
 <html lang="ar" dir="rtl">
@@ -1788,9 +1995,11 @@ def build_printable_arabic_html_report(
     <hr style="margin: 24px 0; border: none; border-top: 1px solid #cbd5e1;" />
 
     <section>
-      <h3>صور طبقات الأقمار الصناعية وتحليل الـ GIS لكل طبقة</h3>
+      <h3>صور الطبقات / الخرائط وتحليل الـ GIS</h3>
       {"".join(cards_html)}
     </section>
+
+    {photos_section}
   </div>
 </body>
 </html>
@@ -1805,6 +2014,7 @@ def generate_automatic_ai_report(
     extra_notes: str = "",
     gis_report_context: str = "",
     layer_items_context: list[dict] | None = None,
+    field_photos_context: list[dict] | None = None,
 ) -> str:
     if not HAS_GENAI:
         return "⚠️ مكتبة `google-genai` غير مثبتة. أضف `google-genai` إلى `requirements.txt`."
@@ -1822,6 +2032,7 @@ def generate_automatic_ai_report(
                 "ar_name": it.get("ar_name"),
                 "avg_val": it.get("avg_val"),
                 "gis_note": it.get("gis_note"),
+                "is_real_satellite": it.get("is_real_satellite", False),
             }
             for it in (layer_items_context or [])
         ]
@@ -1833,14 +2044,14 @@ def generate_automatic_ai_report(
 قواعد صارمة:
 - اكتب الترويسة في البداية متضمنة شركة (عبر الجبال للتعدين) والتاريخ الصريح ({REPORT_DATE_STR}) واسم البلوك أو البلوكات.
 - راجع اللغة العربية والإملاء بدقة وتجنّب أي أخطاء مطبعية أو كلمات غير مقصودة، واكتب عدد الطبقات الفعلي كما هو ({len(REGISTERED_LAYERS)} طبقة).
-- اعتمد فقط على الإحداثيات والحدود والمساحات والطبقات ونتائج التحليل والصور الفعلية المرسلة، ووضّح أن القيم الحالية مستخرجة من التحليل التقديري/الـ GIS وتحتاج تحققاً ميدانياً أو ربط GEE لرفع الدقة الميدانية.
-- اجعل التركيز الأساسي على الذهب (Au) مع توضيح مؤشرات النحاس والفضة المرافقة، وادمج مخرجات المحركات الثلاثة (الرؤية الحاسوبية، التحليل الجيولوجي، والتخطيط الميداني) وقراءة الصور المرفقة وتحليل الـ GIS.
+- فرّق بوضوح وصراحة بين الصور الفضائية الحقيقية المرفقة من GEE وبين الخرائط التقديرية الأولية، ولا تدّعِ وجود صور حية من الأقمار الصناعية أو تحاليل مختبرية غير مرفقة.
+- اجعل التركيز الأساسي على الذهب (Au) مع توضيح مؤشرات النحاس والفضة المرافقة، وادمج مخرجات المحركات الثلاثة (الرؤية الحاسوبية، التحليل الجيولوجي، والتخطيط الميداني) وقراءة الصور المرفقة وصور الموقع الميدانية إن وُجدت.
 - إذا كان هناك أكثر من بلوك، قدّم مقارنة واضحة ومباشرة بين البلوكات المختارة.
 
 وضع العمل الحالي: {mode_label}
 عدد الطبقات المسجلة: {len(REGISTERED_LAYERS)}
 
-ملخص مخرجات صور الأقمار وتحليل الـ GIS:
+ملخص مخرجات الصور وتحليل الـ GIS:
 {json.dumps(layers_meta, ensure_ascii=False, indent=2)}
 
 تقرير الـ GIS الأولي:
@@ -1852,7 +2063,7 @@ def generate_automatic_ai_report(
 اكتب التقرير بالأقسام التالية:
 1. الملخص التنفيذي (مع التركيز على الذهب Au وتاريخ {REPORT_DATE_STR})
 2. تحليل البلوك / المقارنة بين البلوكات ومخرجات المحركات الثلاثة
-3. قراءة الطبقات الـ 14 وتحليل الصور المرفقة والـ GIS
+3. قراءة الطبقات الـ 14 وتحليل الصور المرفقة وصور الموقع الميدانية والـ GIS
 4. الفجوات البيانية وتوصيات الخطوات الميدانية والحفر والآبار والمرافق التخطيطية
 """
 
@@ -1862,6 +2073,11 @@ def generate_automatic_ai_report(
                 if it.get("png"):
                     contents_payload.append(
                         types.Part.from_bytes(data=it["png"], mime_type="image/png")
+                    )
+            for fp in (field_photos_context or []):
+                if fp.get("png"):
+                    contents_payload.append(
+                        types.Part.from_bytes(data=fp["png"], mime_type="image/jpeg")
                     )
 
         return _call_gemini_with_retry(client, contents_payload)
@@ -1937,7 +2153,7 @@ if st.button("🚀 تشغيل التحليل وإصدار تقرير Gemini وا
     if not active_blocks:
         st.warning("أضف أو حدّد بلوكاً واحداً على الأقل أولاً.")
     else:
-        with st.spinner("جاري استخراج صور الطبقات وتحليل الـ GIS وإعداد التقرير الشامل..."):
+        with st.spinner("جاري استخراج الصور وتحليل الـ GIS وإعداد التقرير الشامل..."):
             lead_block = active_blocks[0]
             matched_an = _find_block_analysis_in_state(lead_block["name"])
             if matched_an is None:
@@ -1953,8 +2169,15 @@ if st.button("🚀 تشغيل التحليل وإصدار تقرير Gemini وا
                     include_cu_ag=include_cu_ag_opt,
                 )
 
-            layer_items, gis_rep = generate_satellite_layer_images_and_gis(matched_an, lead_block)
+            layer_items, gis_rep = generate_satellite_layer_images_and_gis(
+                matched_an,
+                lead_block,
+                ee_connected=ee_ok,
+                start_str=str(start_date),
+                end_str=str(end_date),
+            )
             st.session_state.ai_layer_items = layer_items
+            st.session_state.ai_field_photos = field_photos_list
             st.session_state.ai_gis_report = gis_rep
             st.session_state.ai_last_blocks = active_blocks
             st.session_state.ai_full_report = generate_automatic_ai_report(
@@ -1964,6 +2187,7 @@ if st.button("🚀 تشغيل التحليل وإصدار تقرير Gemini وا
                 extra_gis_input,
                 gis_report_context=gis_rep,
                 layer_items_context=layer_items,
+                field_photos_context=field_photos_list,
             )
 
 if st.session_state.ai_full_report:
@@ -1971,16 +2195,24 @@ if st.session_state.ai_full_report:
     st.markdown(st.session_state.ai_full_report)
 
     if st.session_state.ai_gis_report:
-        st.markdown("### 🗺️ تقرير الـ GIS المبني على صور الأقمار الصناعية")
+        st.markdown("### 🗺️ تقرير الـ GIS والصور")
         st.markdown(st.session_state.ai_gis_report)
 
     if st.session_state.ai_layer_items:
-        st.markdown("### 🛰️ صور طبقات الأقمار الصناعية وتحليل كل طبقة")
+        st.markdown("### 🛰️ صور الطبقات / الخرائط وتحليل الـ GIS")
         for l_item in st.session_state.ai_layer_items:
-            st.markdown(f"**{l_item['ar_name']}** — المتوسط: `{l_item['avg_val']}`")
+            st.markdown(f"**{l_item['ar_name']}** — المرجع: `{l_item['avg_val']}`")
             st.caption(f"تحليل الـ GIS: {l_item['gis_note']}")
             if l_item.get("png"):
                 st.image(l_item["png"], width="stretch")
+            st.divider()
+
+    if st.session_state.ai_field_photos:
+        st.markdown("### 📸 صور الموقع الميدانية المرفقة")
+        for fp in st.session_state.ai_field_photos:
+            st.markdown(f"**{fp['name']}**")
+            if fp.get("png"):
+                st.image(fp["png"], width="stretch")
             st.divider()
 
     last_blks = st.session_state.get("ai_last_blocks") or active_blocks or blocks_list
@@ -2005,6 +2237,7 @@ if st.session_state.ai_full_report:
         ai_report_md=st.session_state.ai_full_report,
         gis_report_md=st.session_state.ai_gis_report,
         layer_items=st.session_state.ai_layer_items,
+        field_photos=st.session_state.ai_field_photos,
     )
 
     kml_zip_bytes = build_kmz_bytes(
