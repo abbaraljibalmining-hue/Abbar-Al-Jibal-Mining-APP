@@ -1253,24 +1253,55 @@ def generate_automatic_ai_report(mode_label: str, target_blocks: list, extra_not
 # ==========================================
 # 2. واجهة التحليل والتقرير الأوتوماتيكي
 # ==========================================
+# ==========================================
+# 2. واجهة التحليل والتقرير الأوتوماتيكي
+# ==========================================
 _ensure_layers_state()
 st.divider()
 st.subheader("⚡ منظومة الطبقات والتقرير الشامل الأوتوماتيكي بالذكاء الاصطناعي")
 
-if not os.getenv("GEMINI_API_KEY"):
+# إخفاء خانة المفتاح إذا كان متوفراً مسبقاً في Secrets أو متغيرات البيئة
+if not _resolve_gemini_key():
     st.text_input(
         "مفتاح Gemini AI (يُستخدم لتوليد التقارير الأوتوماتيكية):",
         key="gemini_api_key_input",
         type="password",
         placeholder="الصق مفتاح Gemini API هنا أو عيّنه في GEMINI_API_KEY",
     )
+else:
+    st.success("✅ مفتاح Gemini AI مفعّل وجاهز للعمل.")
 
 current_mode = _collect_current_mode()
 target_blocks = _collect_target_blocks()
 
+# التقاط إضافي من session_state في حال كانت البلوكات مخزنة هناك
+if not target_blocks and isinstance(st.session_state, dict):
+    for k, v in st.session_state.items():
+        if isinstance(v, list) and v and isinstance(v[0], (dict, object)):
+            if any(x in k.lower() for x in ("block", "gold", "coord", "polygon")):
+                try:
+                    target_blocks = [_normalize_block_item(x) for x in v]
+                    break
+                except Exception:
+                    pass
+
+# إذا كان هناك أكثر من بلوك، نسمح بتحديد واحد أو أكثر بوضوح
+if target_blocks:
+    all_names = [b["name"] for b in target_blocks]
+    by_name_map = {b["name"]: b for b in target_blocks}
+    picked_names = st.multiselect(
+        "اختر البلوك أو البلوكات المستهدفة للتحليل التلقائي:",
+        options=all_names,
+        default=all_names[:1],
+        key="ai_target_blocks_picker",
+    )
+    active_blocks = [by_name_map[n] for n in picked_names if n in by_name_map]
+else:
+    active_blocks = []
+
 st.caption(
     f"الوضع الحالي: **{current_mode}** | عدد الطبقات المسجلة: **{len(REGISTERED_LAYERS)}** | "
-    f"البلوكات المستهدفة: **{', '.join([b['name'] for b in target_blocks]) if target_blocks else 'لا يوجد بلوك محدد'}**"
+    f"البلوكات المستهدفة: **{', '.join([b['name'] for b in active_blocks]) if active_blocks else 'لا يوجد بلوك محدد'}**"
 )
 
 extra_gis_input = st.text_area(
@@ -1279,8 +1310,8 @@ extra_gis_input = st.text_area(
     placeholder="يمكنك لصق أي بيانات أو مؤشرات أو نتائج تحاليل هنا ليضمّنها التقرير تلقائياً...",
 )
 
-if len(target_blocks) == 1:
-    sole_block = target_blocks[0]
+if len(active_blocks) == 1:
+    sole_block = active_blocks[0]
     with st.expander(f"🗂️ تسجيل / تحديث بيانات طبقات البلوك {sole_block['name']} (اختياري)"):
         block_store = st.session_state.ai_layers_store.setdefault(sole_block["name"], {})
         chosen_layer = st.selectbox(
@@ -1301,12 +1332,12 @@ if len(target_blocks) == 1:
             st.success(f"تم حفظ بيانات طبقة ({chosen_layer['name']}) للبلوك {sole_block['name']}.")
 
 if st.button("🚀 تشغيل التحليل وإصدار التقرير الشامل تلقائياً", type="primary", use_container_width=True):
-    if not target_blocks:
+    if not active_blocks:
         st.warning("أضف أو حدّد بلوكاً واحداً على الأقل أولاً.")
     else:
         with st.spinner("جاري قراءة الطبقات وتحليل البيانات وإعداد التقرير الشامل..."):
             st.session_state.ai_full_report = generate_automatic_ai_report(
-                current_mode, target_blocks, extra_gis_input
+                current_mode, active_blocks, extra_gis_input
             )
 
 if st.session_state.ai_full_report:
