@@ -1033,3 +1033,288 @@ else:
                     mime="application/zip",
                     use_container_width=True,
                 )
+import json
+import os
+import streamlit as st
+
+try:
+    from google import genai
+except ImportError:
+    genai = None
+
+
+# ==========================================
+# 1. تسجيل الطبقات المعتمدة في المنظومة
+# ==========================================
+REGISTERED_LAYERS = [
+    {
+        "id": "boundaries_geom",
+        "name": "الحدود والإحداثيات والهندسة (GIS)",
+        "source": "إحداثيات البلوك + المساحة والمحيط والمركز والحدود",
+    },
+    {
+        "id": "optical_spectral",
+        "name": "المؤشرات الطيفية والفضائية (أقمار صناعية)",
+        "source": "مخرجات المعالجة الطيفية وشذوذ المعادن والتغيرات",
+    },
+    {
+        "id": "sar_radar",
+        "name": "الرادار والتشتت السطحي (SAR)",
+        "source": "مخرجات الرادار وتحليل الخشونة والانكسارات",
+    },
+    {
+        "id": "dem_terrain",
+        "name": "الارتفاعات والتضاريس والصرف (DEM / GIS)",
+        "source": "نماذج الارتفاع الرقمي والأودية والميول",
+    },
+    {
+        "id": "structural_gis",
+        "name": "التراكيب والخطوط والانقطاعات (GIS / RS)",
+        "source": "الصدوع والعروق والتقاطعات البنيوية",
+    },
+    {
+        "id": "assays_extras",
+        "name": "نتائج التحاليل والمعلومات الإضافية",
+        "source": "بيانات أو تحاليل مضافة عند توفرها",
+    },
+]
+
+
+def _ensure_layers_state():
+    if "ai_layers_store" not in st.session_state:
+        st.session_state.ai_layers_store = {}
+    if "ai_full_report" not in st.session_state:
+        st.session_state.ai_full_report = ""
+
+
+def _resolve_gemini_key() -> str:
+    env_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    if env_key:
+        return env_key
+    try:
+        secret_key = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
+        if secret_key:
+            return secret_key
+    except Exception:
+        pass
+    return st.session_state.get("gemini_api_key_input", "").strip()
+
+
+def _normalize_block_item(item) -> dict:
+    """يحوّل أي شكل للبلوك (dict أو كائن) إلى قاموس منظم وآمن."""
+    if isinstance(item, dict):
+        name = item.get("name") or item.get("index") or item.get("id") or "Block"
+        return {
+            "name": str(name),
+            "area_code": item.get("area_code", item.get("area", "-")),
+            "ore": item.get("ore", "gold"),
+            "area_sqkm": item.get("area_sqkm", "-"),
+            "area_feddan": item.get("area_feddan", "-"),
+            "perimeter_km": item.get("perimeter_km", "-"),
+            "center_lat": item.get("center_lat", "-"),
+            "center_lon": item.get("center_lon", "-"),
+            "bounds": item.get("bounds", "-"),
+        }
+    name = getattr(item, "name", None) or getattr(item, "index", None) or str(item)
+    return {
+        "name": str(name),
+        "area_code": getattr(item, "area_code", getattr(item, "area", "-")),
+        "ore": getattr(item, "ore", "gold"),
+        "area_sqkm": getattr(item, "area_sqkm", "-"),
+        "area_feddan": getattr(item, "area_feddan", "-"),
+        "perimeter_km": getattr(item, "perimeter_km", "-"),
+        "center_lat": getattr(item, "center_lat", "-"),
+        "center_lon": getattr(item, "center_lon", "-"),
+        "bounds": getattr(item, "bounds", "-"),
+    }
+
+
+def _collect_target_blocks() -> list:
+    """يجمع البلوكات المختارة من المتغيرات المتاحة في التطبيق تلقائياً."""
+    raw_blocks = None
+    for var_name in ("blocks", "all_blocks", "sample_blocks", "df_blocks"):
+        if var_name in globals() and globals()[var_name]:
+            raw_blocks = globals()[var_name]
+            break
+
+    normalized = []
+    if isinstance(raw_blocks, list):
+        normalized = [_normalize_block_item(b) for b in raw_blocks]
+
+    by_name = {b["name"]: b for b in normalized}
+
+    selected_names = None
+    for sel_name in ("selected_names", "selected_blocks", "chosen_names"):
+        if sel_name in globals() and globals()[sel_name]:
+            val = globals()[sel_name]
+            if isinstance(val, list):
+                if val and isinstance(val[0], str):
+                    selected_names = val
+                elif val:
+                    selected_names = [_normalize_block_item(x)["name"] for x in val]
+            break
+
+    if selected_names:
+        matched = [by_name[n] for n in selected_names if n in by_name]
+        if matched:
+            return matched
+
+    if normalized:
+        return [normalized[0]]
+
+    return []
+
+
+def _collect_current_mode() -> str:
+    for m_name in ("mode", "work_mode", "analysis_mode"):
+        if m_name in globals() and globals()[m_name]:
+            return str(globals()[m_name])
+    return "تحليل ومقارنة تلقائية"
+
+
+def build_layers_bundle(target_blocks: list, extra_notes: str = "") -> list:
+    """يبني حزمة الطبقات المسجلة لكل بلوك جاهزة للإرسال للذكاء الاصطناعي."""
+    _ensure_layers_state()
+    bundle = []
+    for blk in target_blocks:
+        b_name = blk["name"]
+        saved_layers = st.session_state.ai_layers_store.get(b_name, {})
+        survey_info = {}
+        if "survey_notes" in st.session_state and isinstance(st.session_state.survey_notes, dict):
+            survey_info = st.session_state.survey_notes.get(b_name, {})
+
+        layers_payload = []
+        for lyr in REGISTERED_LAYERS:
+            lid = lyr["id"]
+            val = str(saved_layers.get(lid, "")).strip()
+            if not val and lid == "assays_extras" and survey_info:
+                val = json.dumps(survey_info, ensure_ascii=False)
+            layers_payload.append({
+                "layer_id": lid,
+                "layer_name": lyr["name"],
+                "source": lyr["source"],
+                "status": "متوفر" if val else "غير مرفوع بعد",
+                "content": val if val else None,
+            })
+
+        item_data = {
+            "block": blk,
+            "registered_layers": layers_payload,
+        }
+        if extra_notes.strip():
+            item_data["additional_gis_or_remote_sensing_input"] = extra_notes.strip()
+        bundle.append(item_data)
+
+    return bundle
+
+
+def generate_automatic_ai_report(mode_label: str, target_blocks: list, extra_notes: str = "") -> str:
+    """يشغّل التحليل الأوتوماتيكي بالذكاء الاصطناعي ويُرجع التقرير الشامل."""
+    if genai is None:
+        return "⚠️ مكتبة `google-genai` غير مثبتة. ثبّتها بالأمر: `pip install google-genai`"
+
+    api_key = _resolve_gemini_key()
+    if not api_key:
+        return "⚠️ أدخل مفتاح `GEMINI_API_KEY` في الخانة المخصصة أو متغيرات البيئة لتشغيل التقرير."
+
+    client = genai.Client(api_key=api_key)
+    bundles = build_layers_bundle(target_blocks, extra_notes)
+
+    prompt = f"""
+أنت محرك تحليل آلي متخصص في بيانات الأقمار الصناعية والـ GIS والاستشعار عن بُعد والمسح الجيولوجي الأولي.
+اكتب تقريراً شاملاً ومنظماً وواضحاً باللغة العربية دفعة واحدة بناءً على المعطيات أدناه.
+
+قواعد صارمة:
+- اعتمد فقط على الإحداثيات والحدود والمساحات والطبقات والبيانات الفعلية المرسلة.
+- لأي طبقة حالتها "غير مرفوع بعد" أو لا تحتوي على بيانات فعلية، وضّح صراحةً أنها بانتظار تغذية بيانات الطبقات أو تحقق ميداني، ولا تخترع أرقاماً أو نتائج غير موجودة.
+- إذا كان هناك أكثر من بلوك، قدّم مقارنة واضحة ومباشرة بين البلوكات المختارة.
+
+وضع العمل الحالي: {mode_label}
+عدد الطبقات المسجلة: {len(REGISTERED_LAYERS)}
+
+البيانات والطبقات:
+{json.dumps(bundles, ensure_ascii=False, indent=2)}
+
+اكتب التقرير بالأقسام التالية:
+1. الملخص التنفيذي
+2. تحليل البلوك / المقارنة بين البلوكات
+3. قراءة الطبقات المسجلة (GIS، المؤشرات الطيفية، الرادار SAR، الارتفاعات DEM، التراكيب، والتحاليل/الإضافات)
+4. الفجوات البيانية وتوصيات الخطوات التالية
+"""
+
+    response = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=prompt,
+    )
+    return response.text or "لم يتم إرجاع نص من النموذج."
+
+
+# ==========================================
+# 2. واجهة التحليل والتقرير الأوتوماتيكي
+# ==========================================
+_ensure_layers_state()
+st.divider()
+st.subheader("⚡ منظومة الطبقات والتقرير الشامل الأوتوماتيكي بالذكاء الاصطناعي")
+
+if not os.getenv("GEMINI_API_KEY"):
+    st.text_input(
+        "مفتاح Gemini AI (يُستخدم لتوليد التقارير الأوتوماتيكية):",
+        key="gemini_api_key_input",
+        type="password",
+        placeholder="الصق مفتاح Gemini API هنا أو عيّنه في GEMINI_API_KEY",
+    )
+
+current_mode = _collect_current_mode()
+target_blocks = _collect_target_blocks()
+
+st.caption(
+    f"الوضع الحالي: **{current_mode}** | عدد الطبقات المسجلة: **{len(REGISTERED_LAYERS)}** | "
+    f"البلوكات المستهدفة: **{', '.join([b['name'] for b in target_blocks]) if target_blocks else 'لا يوجد بلوك محدد'}**"
+)
+
+extra_gis_input = st.text_area(
+    "إضافة سريعة لمخرجات GIS / الأقمار الصناعية / التحاليل (اختياري):",
+    height=85,
+    placeholder="يمكنك لصق أي بيانات أو مؤشرات أو نتائج تحاليل هنا ليضمّنها التقرير تلقائياً...",
+)
+
+if len(target_blocks) == 1:
+    sole_block = target_blocks[0]
+    with st.expander(f"🗂️ تسجيل / تحديث بيانات طبقات البلوك {sole_block['name']} (اختياري)"):
+        block_store = st.session_state.ai_layers_store.setdefault(sole_block["name"], {})
+        chosen_layer = st.selectbox(
+            "اختر الطبقة:",
+            options=REGISTERED_LAYERS,
+            format_func=lambda x: x["name"],
+            key=f"layer_select_{sole_block['name']}",
+        )
+        old_val = block_store.get(chosen_layer["id"], "")
+        updated_val = st.text_area(
+            f"محتوى طبقة: {chosen_layer['name']}",
+            value=old_val,
+            height=80,
+            key=f"layer_val_{sole_block['name']}_{chosen_layer['id']}",
+        )
+        if st.button("حفظ بيانات الطبقة", key=f"save_layer_{sole_block['name']}"):
+            block_store[chosen_layer["id"]] = updated_val
+            st.success(f"تم حفظ بيانات طبقة ({chosen_layer['name']}) للبلوك {sole_block['name']}.")
+
+if st.button("🚀 تشغيل التحليل وإصدار التقرير الشامل تلقائياً", type="primary", use_container_width=True):
+    if not target_blocks:
+        st.warning("أضف أو حدّد بلوكاً واحداً على الأقل أولاً.")
+    else:
+        with st.spinner("جاري قراءة الطبقات وتحليل البيانات وإعداد التقرير الشامل..."):
+            st.session_state.ai_full_report = generate_automatic_ai_report(
+                current_mode, target_blocks, extra_gis_input
+            )
+
+if st.session_state.ai_full_report:
+    st.markdown("### 📑 التقرير التحليلي الشامل")
+    st.markdown(st.session_state.ai_full_report)
+    st.download_button(
+        label="⬇️ تحميل التقرير الشامل (.md)",
+        data=st.session_state.ai_full_report,
+        file_name="AI_Comprehensive_Report.md",
+        mime="text/markdown",
+        use_container_width=True,
+    )
