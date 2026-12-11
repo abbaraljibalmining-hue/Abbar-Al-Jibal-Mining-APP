@@ -1,5 +1,8 @@
 import io
+import json
 import math
+import os
+import re
 import zipfile
 from datetime import date, timedelta
 from html import escape
@@ -37,6 +40,8 @@ try:
 except Exception:
     HAS_GENAI = False
 
+
+GEMINI_MODEL_NAME = "gemini-3.5-flash-lite"
 
 st.set_page_config(
     page_title="عبر الجبال للتعدين | منصة الاستكشاف الذكي",
@@ -83,10 +88,47 @@ CUSTOM_CSS = """
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
 
+def clean_secret_string(val) -> str:
+    if val is None:
+        return ""
+    s = str(val).strip()
+    if (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'")):
+        s = s[1:-1].strip()
+    return s
+
+
+def resolve_gemini_api_key(sidebar_key: str = "") -> str:
+    if sidebar_key and sidebar_key.strip():
+        return clean_secret_string(sidebar_key)
+
+    manual_bottom = clean_secret_string(st.session_state.get("gemini_api_key_input", ""))
+    if manual_bottom:
+        return manual_bottom
+
+    env_key = clean_secret_string(os.getenv("GEMINI_API_KEY", ""))
+    if env_key:
+        return env_key
+
+    try:
+        if "GEMINI_API_KEY" in st.secrets:
+            sec_val = clean_secret_string(st.secrets["GEMINI_API_KEY"])
+            if sec_val:
+                return sec_val
+        for section_val in st.secrets.values():
+            if hasattr(section_val, "get") and "GEMINI_API_KEY" in section_val:
+                nested_val = clean_secret_string(section_val["GEMINI_API_KEY"])
+                if nested_val:
+                    return nested_val
+    except Exception:
+        pass
+
+    return ""
+
+
 def check_authentication() -> bool:
     app_password = ""
     try:
-        app_password = str(st.secrets.get("APP_PASSWORD", ""))
+        app_password = clean_secret_string(st.secrets.get("APP_PASSWORD", ""))
     except Exception:
         app_password = ""
 
@@ -110,7 +152,7 @@ def check_authentication() -> bool:
     with col2:
         with st.form("login_form"):
             pwd = st.text_input("أدخل كلمة مرور المنصة", type="password")
-            submitted = st.form_submit_button("دخول المنصة", type="primary", use_container_width=True)
+            submitted = st.form_submit_button("دخول المنصة", type="primary", width="stretch")
             if submitted:
                 if pwd == app_password:
                     st.session_state["authenticated"] = True
@@ -274,7 +316,6 @@ def extract_blocks_from_uploaded_files(uploaded_files) -> list[dict]:
 
         elif fname.endswith(".pdf") and HAS_PYPDF:
             try:
-                import re
                 reader = pypdf.PdfReader(io.BytesIO(raw_bytes))
                 full_text = "\n".join((page.extract_text() or "") for page in reader.pages)
                 pairs = re.findall(r"(\d{2}\.\d{3,8})\s*[,،\s]+\s*(\d{2,3}\.\d{3,8})", full_text)
@@ -295,14 +336,11 @@ def extract_blocks_from_uploaded_files(uploaded_files) -> list[dict]:
                 pass
 
     return all_blocks
-
-
 def try_init_earth_engine() -> bool:
     if not HAS_EE:
         return False
     try:
         if "EE_SERVICE_ACCOUNT_JSON" in st.secrets:
-            import json
             sa_info = json.loads(st.secrets["EE_SERVICE_ACCOUNT_JSON"])
             credentials = ee.ServiceAccountCredentials(sa_info["client_email"], key_data=json.dumps(sa_info))
             ee.Initialize(credentials)
@@ -440,7 +478,11 @@ def run_advanced_exploration_analysis(
         p1 = grid_df.iloc[v_idx * 2 % len(grid_df)]
         p2 = grid_df.iloc[(v_idx * 2 + 1) % len(grid_df)]
         p3 = grid_df.iloc[(v_idx * 2 + 2) % len(grid_df)]
-        clipped = LineString([(float(p1["lon"]), float(p1["lat"])), (float(p2["lon"]), float(p2["lat"])), (float(p3["lon"]), float(p3["lat"]))]).intersection(geom)
+        clipped = LineString([
+            (float(p1["lon"]), float(p1["lat"])),
+            (float(p2["lon"]), float(p2["lat"])),
+            (float(p3["lon"]), float(p3["lat"])),
+        ]).intersection(geom)
         if clipped.is_empty:
             continue
         if hasattr(clipped, "coords"):
@@ -639,15 +681,16 @@ def generate_ai_geological_report(
             f"عروق: `{s['vein_count']}` | حفر: `{s['drill_count']}` | عينات: `{s['sample_count']}`."
         )
 
-    if api_key and HAS_GENAI:
+    effective_key = resolve_gemini_api_key(api_key)
+    if effective_key and HAS_GENAI:
         try:
-            client = genai.Client(api_key=api_key)
+            client = genai.Client(api_key=effective_key)
             prompt = (
                 "أنت خبير جيولوجيا استكشافية وتعدين. اكتب تقريراً فنياً موجزاً ومنظماً باللغة العربية "
                 "لشركة (عبر الجبال للتعدين) بناءً على المعطيات التالية، وحدد أولويات النزول الميداني والحفر:\n\n"
                 + "\n".join(lines)
             )
-            resp = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+            resp = client.models.generate_content(model=GEMINI_MODEL_NAME, contents=prompt)
             if resp and resp.text:
                 return resp.text.strip()
         except Exception as e:
@@ -690,12 +733,14 @@ with st.sidebar:
 
     st.divider()
     st.subheader("3️⃣ مفاتيح الربط (اختياري)")
-    secret_gemini = ""
-    try:
-        secret_gemini = str(st.secrets.get("GEMINI_API_KEY", ""))
-    except Exception:
-        secret_gemini = ""
-    gemini_key = st.text_input("مفتاح Gemini AI", value=secret_gemini, type="password").strip()
+    secret_gemini = resolve_gemini_api_key()
+    sidebar_gemini_input = st.text_input(
+        "مفتاح Gemini AI",
+        value=secret_gemini,
+        type="password",
+        placeholder="يُقرأ تلقائياً من Secrets أو الصقه هنا",
+    ).strip()
+    gemini_key = resolve_gemini_api_key(sidebar_gemini_input)
 
     ee_ok = try_init_earth_engine()
     if ee_ok:
@@ -748,7 +793,7 @@ if mode_choice == "مقارنة جميع البلوكات":
         }
         for b in blocks_list
     ]
-    st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
+    st.dataframe(pd.DataFrame(summary_rows), width="stretch", hide_index=True)
 
     m_all = folium.Map(location=[blocks_list[0]["center_lat"], blocks_list[0]["center_lon"]], zoom_start=8, tiles=None)
     folium.TileLayer(
@@ -822,7 +867,7 @@ if mode_choice == "مقارنة جميع البلوكات":
                 combined_veins.append(v_copy)
 
         st.subheader("📈 نتائج المقارنة")
-        st.dataframe(pd.DataFrame(cmp_table), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(cmp_table), width="stretch", hide_index=True)
 
         all_targets_df = pd.concat(combined_targets, ignore_index=True) if combined_targets else pd.DataFrame()
         all_veins_df = pd.DataFrame(combined_veins) if combined_veins else pd.DataFrame()
@@ -844,7 +889,7 @@ if mode_choice == "مقارنة جميع البلوكات":
                 data=build_kmz_bytes(blocks_list, all_targets_df, []),
                 file_name="Abbar_Al_Jibal_All_Blocks.kmz",
                 mime="application/vnd.google-earth.kmz",
-                use_container_width=True,
+                width="stretch",
             )
         with d_col2:
             st.download_button(
@@ -852,7 +897,7 @@ if mode_choice == "مقارنة جميع البلوكات":
                 data=build_excel_bytes(blocks_list, all_targets_df, all_veins_df),
                 file_name="Abbar_Al_Jibal_Comparison.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
+                width="stretch",
             )
         with d_col3:
             st.download_button(
@@ -860,7 +905,7 @@ if mode_choice == "مقارنة جميع البلوكات":
                 data=cmp_report_md.encode("utf-8"),
                 file_name="Abbar_Al_Jibal_Comparison_Report.md",
                 mime="text/markdown",
-                use_container_width=True,
+                width="stretch",
             )
 
 else:
@@ -978,18 +1023,18 @@ else:
         )
 
         with tab1:
-            st.dataframe(res["targets_df"], use_container_width=True, hide_index=True)
+            st.dataframe(res["targets_df"], width="stretch", hide_index=True)
 
         veins_clean_df = pd.DataFrame([{k: v for k, v in v.items() if k != "coords"} for v in res["veins"]])
         with tab2:
             if not veins_clean_df.empty:
-                st.dataframe(veins_clean_df, use_container_width=True, hide_index=True)
+                st.dataframe(veins_clean_df, width="stretch", hide_index=True)
             else:
                 st.info("لم يتم تكوين مسارات عروق متصلة ضمن نطاق البلوك الحالي.")
 
         chart_png = render_analysis_chart_png(res)
         with tab3:
-            st.image(chart_png, use_container_width=True)
+            st.image(chart_png, width="stretch")
 
         with tab4:
             report_md = generate_ai_geological_report(
@@ -1009,7 +1054,7 @@ else:
                     data=build_kmz_bytes([bm], res["targets_df"], res["veins"]),
                     file_name=f"Abbar_Al_Jibal_{bm['name']}.kmz",
                     mime="application/vnd.google-earth.kmz",
-                    use_container_width=True,
+                    width="stretch",
                 )
             with c_ex2:
                 st.download_button(
@@ -1017,7 +1062,7 @@ else:
                     data=build_excel_bytes([bm], res["targets_df"], veins_clean_df),
                     file_name=f"Abbar_Al_Jibal_{bm['name']}_Targets.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    use_container_width=True,
+                    width="stretch",
                 )
             with c_ex3:
                 zip_buf = io.BytesIO()
@@ -1031,17 +1076,11 @@ else:
                     data=zip_buf.getvalue(),
                     file_name=f"Abbar_Al_Jibal_{bm['name']}_Official_Report.zip",
                     mime="application/zip",
-                    use_container_width=True,
+                    width="stretch",
                 )
-import json
-import os
-import streamlit as st
-
-try:
-    from google import genai
-except ImportError:
-    genai = None
-
+# =====================================================================
+# منظومة الطبقات والتقرير الشامل الأوتوماتيكي بالذكاء الاصطناعي
+# =====================================================================
 REGISTERED_LAYERS = [
     {
         "id": "boundaries_geom",
@@ -1083,89 +1122,38 @@ def _ensure_ai_state():
         st.session_state.ai_full_report = ""
 
 
-def _resolve_gemini_key() -> str:
-    env_key = (os.getenv("GEMINI_API_KEY") or "").strip()
-    if env_key:
-        return env_key
-    try:
-        secret_key = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
-        if secret_key:
-            return secret_key
-    except Exception:
-        pass
-    return st.session_state.get("gemini_api_key_input", "").strip()
-
-
-def _normalize_block(item, fallback_name: str = "Block_Active") -> dict:
-    if isinstance(item, dict):
-        name = item.get("name") or item.get("block_name") or item.get("title") or item.get("index") or item.get("id") or fallback_name
-        return {
-            "name": str(name),
-            "area_code": item.get("area_code", item.get("area", "-")),
-            "ore": item.get("ore", "gold"),
-            "area_sqkm": item.get("area_sqkm", item.get("area_km2", "-")),
-            "area_feddan": item.get("area_feddan", "-"),
-            "perimeter_km": item.get("perimeter_km", "-"),
-            "center_lat": item.get("center_lat", item.get("lat", "-")),
-            "center_lon": item.get("center_lon", item.get("lon", "-")),
-            "bounds": item.get("bounds", "-"),
-        }
-    name = getattr(item, "name", None) or getattr(item, "index", None) or getattr(item, "id", None) or fallback_name
-    return {
-        "name": str(name),
-        "area_code": getattr(item, "area_code", getattr(item, "area", "-")),
-        "ore": getattr(item, "ore", "gold"),
-        "area_sqkm": getattr(item, "area_sqkm", "-"),
-        "area_feddan": getattr(item, "area_feddan", "-"),
-        "perimeter_km": getattr(item, "perimeter_km", "-"),
-        "center_lat": getattr(item, "center_lat", "-"),
-        "center_lon": getattr(item, "center_lon", "-"),
-        "bounds": getattr(item, "bounds", "-"),
+def _serialize_block_for_ai(blk: dict) -> dict:
+    b_name = blk["name"]
+    block_payload = {
+        "name": b_name,
+        "area_sqkm": blk.get("area_sqkm", "-"),
+        "area_feddan": blk.get("area_feddan", "-"),
+        "perimeter_km": blk.get("perimeter_km", "-"),
+        "center_lat": blk.get("center_lat", "-"),
+        "center_lon": blk.get("center_lon", "-"),
+        "bounds": blk.get("bounds", "-"),
     }
 
+    for s_key, s_val in st.session_state.items():
+        if isinstance(s_val, dict) and s_val.get("block_name") == b_name and "summary" in s_val:
+            block_payload["exploration_analysis_summary"] = s_val["summary"]
+            if isinstance(s_val.get("targets_df"), pd.DataFrame) and not s_val["targets_df"].empty:
+                block_payload["top_targets"] = s_val["targets_df"].head(10).to_dict(orient="records")
+            if s_val.get("veins"):
+                block_payload["veins"] = [
+                    {k: v for k, v in vn.items() if k != "coords"} for vn in s_val["veins"]
+                ]
+            break
+        elif isinstance(s_val, list) and s_val and isinstance(s_val[0], dict) and "block_name" in s_val[0]:
+            for item in s_val:
+                if item.get("block_name") == b_name and "summary" in item:
+                    block_payload["exploration_analysis_summary"] = item["summary"]
+                    break
 
-def _discover_blocks_from_app() -> list:
-    found = []
-    seen_names = set()
-
-    def _add_candidate(cand, default_label="Block"):
-        try:
-            norm = _normalize_block(cand, default_label)
-            if norm["name"] and norm["name"] not in seen_names:
-                seen_names.add(norm["name"])
-                found.append(norm)
-        except Exception:
-            pass
-
-    for scope in (globals(), dict(st.session_state)):
-        for k, v in scope.items():
-            if k.startswith("_") or k in ("st", "os", "json", "genai", "REGISTERED_LAYERS"):
-                continue
-            if isinstance(v, list) and v:
-                if isinstance(v[0], (dict, object)) and not isinstance(v[0], (str, int, float, bool)):
-                    if any(w in k.lower() for w in ("block", "poly", "coord", "gold", "target", "item", "row")):
-                        for idx, elem in enumerate(v[:50]):
-                            _add_candidate(elem, f"{k}_{idx+1}")
-            elif isinstance(v, dict):
-                if any(w in k.lower() for w in ("block", "selected", "current", "active")):
-                    if "name" in v or "center_lat" in v or "lat" in v or "area_sqkm" in v:
-                        _add_candidate(v, k)
-                    else:
-                        for sub_k, sub_v in list(v.items())[:30]:
-                            if isinstance(sub_v, dict):
-                                _add_candidate({"name": sub_k, **sub_v}, str(sub_k))
-
-    return found
+    return block_payload
 
 
-def _collect_mode_label() -> str:
-    for m_name in ("mode", "work_mode", "analysis_mode", "current_mode"):
-        if m_name in globals() and globals()[m_name]:
-            return str(globals()[m_name])
-    return "تحليل ومقارنة تلقائية"
-
-
-def build_layers_bundle(target_blocks: list, extra_notes: str = "") -> list:
+def build_layers_bundle(target_blocks: list[dict], extra_notes: str = "") -> list[dict]:
     _ensure_ai_state()
     bundle = []
     for blk in target_blocks:
@@ -1182,8 +1170,9 @@ def build_layers_bundle(target_blocks: list, extra_notes: str = "") -> list:
                 "status": "متوفر" if val else "غير مرفوع بعد",
                 "content": val if val else None,
             })
+
         item_data = {
-            "block": blk,
+            "block": _serialize_block_for_ai(blk),
             "registered_layers": layers_payload,
         }
         if extra_notes.strip():
@@ -1192,23 +1181,29 @@ def build_layers_bundle(target_blocks: list, extra_notes: str = "") -> list:
     return bundle
 
 
-def generate_automatic_ai_report(mode_label: str, target_blocks: list, extra_notes: str = "") -> str:
-    if genai is None:
+def generate_automatic_ai_report(
+    api_key: str,
+    mode_label: str,
+    target_blocks: list[dict],
+    extra_notes: str = "",
+) -> str:
+    if not HAS_GENAI:
         return "⚠️ مكتبة `google-genai` غير مثبتة. أضف `google-genai` إلى `requirements.txt`."
 
-    api_key = _resolve_gemini_key()
-    if not api_key:
+    effective_key = resolve_gemini_api_key(api_key)
+    if not effective_key:
         return "⚠️ أدخل مفتاح `GEMINI_API_KEY` في الخانة المخصصة أو في `Secrets` لتشغيل التقرير."
 
-    client = genai.Client(api_key=api_key)
-    bundles = build_layers_bundle(target_blocks, extra_notes)
+    try:
+        client = genai.Client(api_key=effective_key)
+        bundles = build_layers_bundle(target_blocks, extra_notes)
 
-    prompt = f"""
-أنت محرك تحليل آلي متخصص في بيانات الأقمار الصناعية والـ GIS والاستشعار عن بُعد والمسح الجيولوجي الأولي.
+        prompt = f"""
+أنت محرك تحليل آلي متخصص في بيانات الأقمار الصناعية والـ GIS والاستشعار عن بُعد والمسح الجيولوجي الأولي لشركة (عبر الجبال للتعدين).
 اكتب تقريراً شاملاً ومنظماً وواضحاً باللغة العربية دفعة واحدة بناءً على المعطيات أدناه.
 
 قواعد صارمة:
-- اعتمد فقط على الإحداثيات والحدود والمساحات والطبقات والبيانات الفعلية المرسلة.
+- اعتمد فقط على الإحداثيات والحدود والمساحات والطبقات ونتائج التحليل الفعلية المرسلة.
 - لأي طبقة حالتها "غير مرفوع بعد" أو لا تحتوي على بيانات فعلية، وضّح صراحةً أنها بانتظار تغذية بيانات الطبقات أو تحقق ميداني، ولا تخترع أرقاماً أو نتائج غير موجودة.
 - إذا كان هناك أكثر من بلوك، قدّم مقارنة واضحة ومباشرة بين البلوكات المختارة.
 
@@ -1225,57 +1220,48 @@ def generate_automatic_ai_report(mode_label: str, target_blocks: list, extra_not
 4. الفجوات البيانية وتوصيات الخطوات التالية
 """
 
-    response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=prompt,
-    )
-    return response.text or "لم يتم إرجاع نص من النموذج."
+        response = client.models.generate_content(
+            model=GEMINI_MODEL_NAME,
+            contents=prompt,
+        )
+        return response.text or "لم يتم إرجاع نص من النموذج."
+    except Exception as e:
+        return f"⚠️ تعذر توليد التقرير من Gemini AI: {e}"
 
 
 _ensure_ai_state()
 st.divider()
 st.subheader("⚡ منظومة الطبقات والتقرير الشامل الأوتوماتيكي بالذكاء الاصطناعي")
 
-if not _resolve_gemini_key():
-    st.text_input(
-        "مفتاح Gemini AI (يُستخدم لتوليد التقارير الأوتوماتيكية):",
-        key="gemini_api_key_input",
-        type="password",
-        placeholder="الصق مفتاح Gemini API هنا أو عيّنه في GEMINI_API_KEY",
-    )
-else:
-    st.success("✅ مفتاح Gemini AI مفعّل وجاهز.")
+st.text_input(
+    "مفتاح Gemini AI (يُقرأ تلقائياً من Secrets أو يمكنك لصقه هنا):",
+    key="gemini_api_key_input",
+    type="password",
+    placeholder="الصق مفتاح Gemini API هنا أو عيّنه في GEMINI_API_KEY في Secrets",
+)
 
-discovered = _discover_blocks_from_app()
-current_mode = _collect_mode_label()
-
-if discovered:
-    names_list = [b["name"] for b in discovered]
-    by_name = {b["name"]: b for b in discovered}
-    picked = st.multiselect(
-        "اختر البلوك أو البلوكات المستهدفة للتحليل التلقائي:",
-        options=names_list,
-        default=names_list[:1],
-        key="ai_auto_selected_blocks",
-    )
-    active_blocks = [by_name[n] for n in picked if n in by_name]
+final_gemini_key = resolve_gemini_api_key(gemini_key)
+if final_gemini_key:
+    st.success("✅ مفتاح Gemini AI مفعّل وجاهز للعمل.")
 else:
-    with st.expander("📌 تحديد بيانات البلوك يدوياً في حال عدم التقاطه تلقائياً"):
-        c_b1, c_b2, c_b3 = st.columns(3)
-        with c_b1:
-            man_name = st.text_input("اسم البلوك", value="البلوك النشط", key="man_blk_name")
-        with c_b2:
-            man_lat = st.text_input("خط العرض (Lat)", value="", key="man_blk_lat")
-        with c_b3:
-            man_lon = st.text_input("خط الطول (Lon)", value="", key="man_blk_lon")
-        active_blocks = [{
-            "name": man_name.strip() or "البلوك النشط",
-            "center_lat": man_lat.strip() or "-",
-            "center_lon": man_lon.strip() or "-",
-        }]
+    st.warning("⚠️ لم يتم العثور على مفتاح Gemini AI بعد؛ الصقه في الخانة أعلاه أو احفظه في Secrets باسم GEMINI_API_KEY.")
+
+default_picked = (
+    [selected_single_name]
+    if mode_choice == "استكشاف بلوك مفرد تفصيلي" and "selected_single_name" in locals()
+    else block_names
+)
+
+picked_names = st.multiselect(
+    "اختر البلوك أو البلوكات المستهدفة للتحليل التلقائي:",
+    options=block_names,
+    default=default_picked,
+    key="ai_auto_selected_blocks",
+)
+active_blocks = [all_metrics_map[n] for n in picked_names if n in all_metrics_map]
 
 st.caption(
-    f"الوضع الحالي: **{current_mode}** | عدد الطبقات المسجلة: **{len(REGISTERED_LAYERS)}** | "
+    f"الوضع الحالي: **{mode_choice}** | عدد الطبقات المسجلة: **{len(REGISTERED_LAYERS)}** | "
     f"البلوكات المستهدفة: **{', '.join([b['name'] for b in active_blocks]) if active_blocks else 'لا يوجد بلوك محدد'}**"
 )
 
@@ -1306,13 +1292,13 @@ if len(active_blocks) == 1:
             block_store[chosen_layer["id"]] = updated_val
             st.success(f"تم حفظ بيانات طبقة ({chosen_layer['name']}) للبلوك {sole_block['name']}.")
 
-if st.button("🚀 تشغيل التحليل وإصدار التقرير الشامل تلقائياً", type="primary", use_container_width=True):
+if st.button("🚀 تشغيل التحليل وإصدار التقرير الشامل تلقائياً", type="primary", width="stretch"):
     if not active_blocks:
         st.warning("أضف أو حدّد بلوكاً واحداً على الأقل أولاً.")
     else:
         with st.spinner("جاري قراءة الطبقات وتحليل البيانات وإعداد التقرير الشامل..."):
             st.session_state.ai_full_report = generate_automatic_ai_report(
-                current_mode, active_blocks, extra_gis_input
+                final_gemini_key, mode_choice, active_blocks, extra_gis_input
             )
 
 if st.session_state.ai_full_report:
@@ -1323,10 +1309,5 @@ if st.session_state.ai_full_report:
         data=st.session_state.ai_full_report,
         file_name="AI_Comprehensive_Report.md",
         mime="text/markdown",
-        use_container_width=True,
+        width="stretch",
     )
-
-
-
-
-
