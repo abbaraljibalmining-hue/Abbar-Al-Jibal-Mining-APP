@@ -60,7 +60,6 @@ try:
     from reportlab.pdfbase.ttfonts import TTFont
     from reportlab.platypus import (
         Image as RLImage,
-        PageBreak,
         Paragraph,
         SimpleDocTemplate,
         Spacer,
@@ -96,7 +95,7 @@ st.set_page_config(
 CUSTOM_CSS = """
 <style>
     .main .block-container {
-        padding-top: 1.3rem;
+        padding-top: 1.25rem;
         padding-bottom: 2.5rem;
         max-width: 1380px;
     }
@@ -104,18 +103,18 @@ CUSTOM_CSS = """
         background: linear-gradient(135deg, #151922 0%, #242b3d 60%, #3a2e16 100%);
         border: 1px solid rgba(212, 175, 55, 0.35);
         border-radius: 16px;
-        padding: 1.35rem 1.65rem;
+        padding: 1.3rem 1.6rem;
         margin-bottom: 1.1rem;
         color: #f8fafc;
     }
     .hero-title {
-        font-size: 1.6rem;
+        font-size: 1.55rem;
         font-weight: 800;
         color: #f3d26b;
-        margin: 0 0 0.35rem 0;
+        margin: 0 0 0.3rem 0;
     }
     .hero-sub {
-        font-size: 0.96rem;
+        font-size: 0.95rem;
         color: #cbd5e1;
         margin: 0;
         line-height: 1.6;
@@ -566,11 +565,11 @@ def fetch_real_gee_layer_images(
             if true_png:
                 real_items.append({
                     "key": "gee_true_color",
-                    "sat": "Sentinel-2 SR (True Color - GEE Live)",
-                    "ar_name": "صورة فضائية حقيقية بألوان طبيعية (Sentinel-2 B4/B3/B2)",
+                    "sat": "Sentinel-2 SR (True Color)",
+                    "ar_name": "الألوان الطبيعية (Sentinel-2 B4/B3/B2)",
                     "title": "Sentinel-2 True Color Imagery",
-                    "avg_val": f"{s2_count} مشهد حقيقي",
-                    "gis_note": "صورة فضائية حقيقية مقصوصة على حدود البلوك من Sentinel-2 للفترة المحددة.",
+                    "avg_val": f"{s2_count} مشهد",
+                    "gis_note": "قراءة التضاريس والأودية والحدود السطحية للبلوك.",
                     "png": true_png,
                     "is_real_satellite": True,
                 })
@@ -586,11 +585,11 @@ def fetch_real_gee_layer_images(
             if iron_png:
                 real_items.append({
                     "key": "gee_iron_oxide",
-                    "sat": "Sentinel-2 SR (Iron/Gossan - GEE Live)",
-                    "ar_name": "مؤشر أكاسيد الحديد والجوسان الفعلي (Sentinel-2 B11/B2)",
+                    "sat": "Sentinel-2 SR (Iron/Gossan)",
+                    "ar_name": "مؤشر أكاسيد الحديد والجوسان (B11/B2)",
                     "title": "Sentinel-2 Iron Oxide / Gossan Index",
-                    "avg_val": f"{s2_count} مشهد حقيقي",
-                    "gis_note": "نطاق أكاسيد الحديد والجوسان المستخرج فعلياً من مشاهد Sentinel-2 الحية.",
+                    "avg_val": f"{s2_count} مشهد",
+                    "gis_note": "إبراز نطاقات التأكسد والجوسان المرتبطة بالتعدين.",
                     "png": iron_png,
                     "is_real_satellite": True,
                 })
@@ -606,11 +605,11 @@ def fetch_real_gee_layer_images(
             if qc_png:
                 real_items.append({
                     "key": "gee_quartz_clay",
-                    "sat": "Sentinel-2 SR (Quartz & Hydroxyl SWIR - GEE Live)",
-                    "ar_name": "مؤشر عروق الكوارتز والتحول الهيدروثيرمالي الفعلي (Sentinel-2 B11/B12)",
+                    "sat": "Sentinel-2 SR (SWIR Quartz/Clay)",
+                    "ar_name": "مؤشر الكوارتز والتحول الطيني (B11/B12)",
                     "title": "Sentinel-2 Quartz & Clay SWIR Index",
-                    "avg_val": f"{s2_count} مشهد حقيقي",
-                    "gis_note": "نطاق التباين الطيفي في الأشعة تحت الحمراء القصيرة (SWIR) لعزل نطاقات الكوارتز والتحول الطيني.",
+                    "avg_val": f"{s2_count} مشهد",
+                    "gis_note": "تمييز النطاقات الغنية بالكوارتز والتحول الهيدروثيرمالي.",
                     "png": qc_png,
                     "is_real_satellite": True,
                 })
@@ -640,11 +639,11 @@ def fetch_real_gee_layer_images(
             if s1_png:
                 real_items.append({
                     "key": "gee_sar_vv",
-                    "sat": "Sentinel-1 SAR (VV - GEE Live)",
-                    "ar_name": "صورة الرادار الاختراقي والخطيات البنيوية الفعلي (Sentinel-1 SAR VV)",
+                    "sat": "Sentinel-1 SAR (VV)",
+                    "ar_name": "الرادار والخطيات البنيوية (Sentinel-1 VV)",
                     "title": "Sentinel-1 SAR VV Imagery",
-                    "avg_val": f"{s1_count} مشهد حقيقي",
-                    "gis_note": "بيانات رادارية حقيقية من Sentinel-1 لإبراز البنية الصخرية والخطيات الحاملة للعروق.",
+                    "avg_val": f"{s1_count} مشهد",
+                    "gis_note": "رصد الصدوع والخطيات البنيوية والخشونة السطحية.",
                     "png": s1_png,
                     "is_real_satellite": True,
                 })
@@ -666,11 +665,11 @@ def fetch_real_gee_layer_images(
         if dem_png:
             real_items.append({
                 "key": "gee_dem_hillshade",
-                "sat": "SRTM DEM (Hillshade - GEE Live)",
-                "ar_name": "نموذج التظليل التضاريسي الحقيقي (SRTM DEM Hillshade)",
+                "sat": "SRTM DEM (Hillshade)",
+                "ar_name": "التظليل التضاريسي (SRTM DEM 30m)",
                 "title": "SRTM DEM Hillshade",
-                "avg_val": "SRTM 30m حقيقي",
-                "gis_note": "تظليل تضاريسي حقيقي من SRTM DEM لإبراز الأودية والنتوءات الصخرية والميول.",
+                "avg_val": "SRTM 30m",
+                "gis_note": "إبراز المرتفعات والميول والأودية لتحديد المداخل والحفر.",
                 "png": dem_png,
                 "is_real_satellite": True,
             })
@@ -733,7 +732,6 @@ def build_site_layout_and_contours(
                         return [(round(float(x), 6), round(float(y), 6)) for x, y in longest.coords]
         return [_inside_or_edge(x, y) for x, y in raw_coords]
 
-    # 1. مسارات عروق الكوارتز (Quartz Veins)
     raw_veins = [
         (
             "QTZ-VEIN-01",
@@ -779,7 +777,6 @@ def build_site_layout_and_contours(
                 "note": f"مسار عرق كوارتز تخطيطي للمعاينة الحقلية ({vdir}) داخل البلوك {b_name}.",
             })
 
-    # 2. نقط الحفر وبياناتها (Drill Points) موزعة على تقاطعات وامتداد عروق الكوارتز
     raw_drills = [
         ("DRILL-01", "نقطة حفر 01 (تقاطع QTZ-VEIN-01)", minx + 0.35 * dx, miny + 0.44 * dy, "120 م", "60° مائل", "استهداف امتداد عرق الكوارتز الرئيسي 01"),
         ("DRILL-02", "نقطة حفر 02 (نقطة تقاطع العروق)", minx + 0.48 * dx, miny + 0.52 * dy, "150 م", "55° مائل", "تقاطع عرق الكوارتز 01 مع العرق المتقاطع 03"),
@@ -801,10 +798,9 @@ def build_site_layout_and_contours(
             "depth": depth,
             "angle": angle,
             "target": target_desc,
-            "note": f"الكود: {code} | الهدف: {target_desc} | العمق المقترح: {depth} | الزاوية: {angle} | UTM: {utm_e}E, {utm_n}N",
+            "note": f"الكود: {code} | الهدف: {target_desc} | العمق: {depth} | الزاوية: {angle} | UTM: {utm_e}E, {utm_n}N",
         })
 
-    # 3. المداخل والمخارج والمعسكر والإدارة والطواحين والطرق
     entry_lon, entry_lat = _inside_or_edge(minx + 0.08 * dx, miny + 0.14 * dy)
     exit_lon, exit_lat = _inside_or_edge(maxx - 0.08 * dx, maxy - 0.14 * dy)
     camp_lon, camp_lat = _inside_or_edge(minx + 0.20 * dx, miny + 0.22 * dy)
@@ -884,7 +880,6 @@ def build_site_layout_and_contours(
         },
     ]
 
-    # 4. خطوط الكنتور (Contours)
     has_real_elev = min_elev is not None and max_elev is not None and max_elev > min_elev
     e_low = min_elev if has_real_elev else 250.0
     e_high = max_elev if has_real_elev else 650.0
@@ -933,26 +928,21 @@ def build_kmz_bytes(
         '<kml xmlns="http://www.opengis.net/kml/2.2">',
         "<Document>",
         f"<name>{doc_name}</name>",
-        # 1. حدود البلوكات باللون الأسود وشفافية داخلية
         "<Style id='blockBlackStyle'>",
         "<LineStyle><color>ff000000</color><width>3</width></LineStyle>",
         "<PolyStyle><fill>0</fill><outline>1</outline></PolyStyle>",
         "</Style>",
-        # 2. عروق الكوارتز (ذهبي برتقالي عريض)
         "<Style id='quartzVeinStyle'>",
         "<LineStyle><color>ff00d7ff</color><width>4</width></LineStyle>",
         "</Style>",
-        # 3. خطوط الكنتور (سماوي)
         "<Style id='contourLineStyle'>",
         "<LineStyle><color>ffebce87</color><width>1.8</width></LineStyle>",
         "</Style>",
-        # 4. طرق الدخول والخروج والربط الداخلي (برتقالي محمر)
         "<Style id='roadLineStyle'>",
         "<LineStyle><color>ff0066ff</color><width>3</width></LineStyle>",
         "</Style>",
     ]
 
-    # المجلد 1: حدود البلوك
     parts.append("<Folder><name>1. حدود البلوك التعديني (أسود / شفاف)</name>")
     for bm in blocks_info:
         geom = bm.get("geometry")
@@ -974,7 +964,6 @@ def build_kmz_bytes(
     parts.append("</Folder>")
 
     if site_layout:
-        # المجلد 2: مسارات عروق الكوارتز
         parts.append("<Folder><name>2. مسارات عروق الكوارتز (Quartz Veins)</name>")
         for qv in site_layout.get("quartz_veins", []):
             q_coords = " ".join(f"{lon},{lat},0" for lon, lat in qv.get("coords", []))
@@ -991,7 +980,6 @@ def build_kmz_bytes(
                 ])
         parts.append("</Folder>")
 
-        # المجلد 3: نقط الحفر وبياناتها
         parts.append("<Folder><name>3. نقط الحفر وبياناتها (Drill Points)</name>")
         for dp in site_layout.get("drill_points", []):
             desc = (
@@ -1010,7 +998,6 @@ def build_kmz_bytes(
             ])
         parts.append("</Folder>")
 
-        # المجلد 4: خطوط الكنتور
         parts.append("<Folder><name>4. خطوط الكنتور (Contours)</name>")
         for ct in site_layout.get("contours", []):
             c_coords = " ".join(f"{lon},{lat},0" for lon, lat in ct.get("coords", []))
@@ -1028,7 +1015,6 @@ def build_kmz_bytes(
                 ])
         parts.append("</Folder>")
 
-        # المجلد 5: المعسكر وطرق الدخول والخروج والإدارة والطواحين
         parts.append("<Folder><name>5. المعسكر وطرق الدخول والخروج والإدارة والطواحين</name>")
         for fc in site_layout.get("facilities", []):
             desc = (
@@ -1085,39 +1071,33 @@ def build_real_satellite_gis_report(
 ) -> str:
     b_name = bm.get("name", "Block")
     lines = [
-        f"### تقرير الصور الفضائية الحية والـ GIS — {b_name}",
-        f"- **تاريخ الإصدار:** {REPORT_DATE_STR} | **الفترة الزمنية:** `{start_str}` إلى `{end_str}`",
-        f"- **الإحداثيات المركزية (WGS84):** `{bm.get('center_lat')}, {bm.get('center_lon')}` | **المساحة:** `{bm.get('area_sqkm')}` كم² (`{bm.get('area_feddan')}` فدان)",
-        f"- **نظام الإحداثيات:** `{bm.get('crs', 'EPSG:4326 / EPSG:32636')}`",
+        f"### 1) تحليل الصور و 2) تقرير الـ GIS — {b_name}",
+        f"- **التاريخ والفترة:** {REPORT_DATE_STR} | `{start_str}` → `{end_str}`",
+        f"- **المركز (WGS84):** `{bm.get('center_lat')}, {bm.get('center_lon')}` | **UTM 36N:** `{bm.get('utm_easting')}E, {bm.get('utm_northing')}N`",
+        f"- **المساحة والمحيط:** `{bm.get('area_sqkm')}` كم² (`{bm.get('area_feddan')}` فدان) | المحيط: `{bm.get('perimeter_km')}` كم",
     ]
     if site_layout:
         veins_n = len(site_layout.get("quartz_veins", []))
         drills_n = len(site_layout.get("drill_points", []))
         contours_n = len(site_layout.get("contours", []))
         fac_n = len(site_layout.get("facilities", []))
-        elev_status = (
+        elev_txt = (
             f"من {site_layout.get('min_elev')} م إلى {site_layout.get('max_elev')} م (SRTM DEM حقيقي)"
             if site_layout.get("has_real_elev")
-            else "كنتور تخطيطي مبدئي للمعاينة"
+            else "كنتور تخطيطي للمعاينة"
         )
         lines.append(
-            f"- **محتويات ملف KML الشامل:** {veins_n} مسارات عروق كوارتز، {drills_n} نقط حفر ببياناتها، "
-            f"{contours_n} خطوط كنتور ({elev_status})، و{fac_n} مواقع مرافق (مدخل/مخرج/معسكر/إدارة/طواحين)."
+            f"- **طبقات KML المجهزة:** {veins_n} عروق كوارتز، {drills_n} نقط حفر، {contours_n} خطوط كنتور ({elev_txt})، و{fac_n} نقاط مرافق ومداخل/مخارج."
         )
 
     if real_items:
-        lines.append(f"- **حالة الصور الفضائية:** متصل بـ Google Earth Engine وتم سحب **{len(real_items)}** صورة/خريطة فضائية حقيقية.")
-        lines.append("")
+        lines.append(f"- **تحليل الصور الفضائية:** تم سحب **{len(real_items)}** طبقة فضائية حية من GEE.")
         for it in real_items:
-            lines.append(f"#### {it['ar_name']}")
-            lines.append(f"- **المصدر الفضائي:** {it['sat']} | **المرجع:** `{it['avg_val']}`")
-            lines.append(f"- **قراءة الـ GIS:** {it['gis_note']}")
-            lines.append("")
+            lines.append(f"  - **{it['ar_name']}** (`{it['sat']}` — {it['avg_val']}): {it['gis_note']}")
     else:
-        lines.append("- **حالة الصور الفضائية:** لم يتم سحب صور فضائية حية من GEE لهذا البلوك في هذه المحاولة.")
+        lines.append("- **تحليل الصور الفضائية:** لم يتم سحب صور فضائية حية من GEE لهذا البلوك في هذه المحاولة.")
         for d in diagnostics:
             lines.append(f"  - {d}")
-        lines.append("")
 
     return "\n".join(lines)
 
@@ -1170,10 +1150,10 @@ def build_official_pdf_report(
         doc = SimpleDocTemplate(
             buf,
             pagesize=A4,
-            rightMargin=1.6 * cm,
-            leftMargin=1.6 * cm,
-            topMargin=1.5 * cm,
-            bottomMargin=1.5 * cm,
+            rightMargin=1.5 * cm,
+            leftMargin=1.5 * cm,
+            topMargin=1.4 * cm,
+            bottomMargin=1.4 * cm,
             title=f"Abbar Al-Jibal Mining - Geological Report - {bm.get('name', '')}",
         )
         font_name = _register_arabic_pdf_font()
@@ -1183,8 +1163,8 @@ def build_official_pdf_report(
             "ArTitle",
             parent=styles["Title"],
             fontName=font_name,
-            fontSize=15,
-            leading=22,
+            fontSize=14,
+            leading=20,
             alignment=TA_CENTER,
             textColor=colors.HexColor("#F3D26B"),
         )
@@ -1192,8 +1172,8 @@ def build_official_pdf_report(
             "ArSub",
             parent=styles["Normal"],
             fontName=font_name,
-            fontSize=10,
-            leading=15,
+            fontSize=9,
+            leading=14,
             alignment=TA_CENTER,
             textColor=colors.whitesmoke,
         )
@@ -1201,160 +1181,151 @@ def build_official_pdf_report(
             "ArH2",
             parent=styles["Heading2"],
             fontName=font_name,
-            fontSize=12,
-            leading=18,
+            fontSize=11,
+            leading=16,
             alignment=TA_RIGHT,
             textColor=colors.HexColor("#0F172A"),
-            spaceBefore=10,
-            spaceAfter=5,
+            spaceBefore=8,
+            spaceAfter=4,
         )
         body_style = ParagraphStyle(
             "ArBody",
             parent=styles["Normal"],
             fontName=font_name,
-            fontSize=9.5,
-            leading=15.5,
+            fontSize=9,
+            leading=14,
             alignment=TA_RIGHT,
             textColor=colors.HexColor("#1E293B"),
-            spaceAfter=4,
+            spaceAfter=3,
         )
         caption_style = ParagraphStyle(
             "ArCap",
             parent=styles["Normal"],
             fontName=font_name,
-            fontSize=8.5,
-            leading=13,
+            fontSize=8,
+            leading=12,
             alignment=TA_RIGHT,
             textColor=colors.HexColor("#475569"),
-            spaceAfter=6,
+            spaceAfter=4,
         )
 
         story = []
 
-        # ترويسة رسمية
+        # ترويسة مختصرة واحترافية
         header_data = [
-            [Paragraph(_shape_ar("شركة عبر الجبال للتعدين — التقرير الجيولوجي الرسمي والاستشعار عن بُعد"), title_style)],
-            [Paragraph(_shape_ar(f"البلوك: {bm.get('name', '-')} | التاريخ: {REPORT_DATE_STR} | نظام الإحداثيات: {bm.get('crs', '-')}"), sub_style)],
+            [Paragraph(_shape_ar("شركة عبر الجبال للتعدين — التقرير الجيولوجي المختصر (صور + GIS + Gemini)"), title_style)],
+            [Paragraph(_shape_ar(f"البلوك: {bm.get('name', '-')} | التاريخ: {REPORT_DATE_STR} | الإحداثيات: {bm.get('center_lat')}, {bm.get('center_lon')}"), sub_style)],
         ]
-        header_tbl = Table(header_data, colWidths=[17.8 * cm])
+        header_tbl = Table(header_data, colWidths=[18.0 * cm])
         header_tbl.setStyle(
             TableStyle([
                 ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#0F172A")),
-                ("TOPPADDING", (0, 0), (-1, -1), 10),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
-                ("LEFTPADDING", (0, 0), (-1, -1), 12),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 12),
-                ("LINEBELOW", (0, -1), (-1, -1), 3, colors.HexColor("#D4AF37")),
+                ("TOPPADDING", (0, 0), (-1, -1), 8),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+                ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                ("LINEBELOW", (0, -1), (-1, -1), 2.5, colors.HexColor("#D4AF37")),
             ])
         )
         story.append(header_tbl)
-        story.append(Spacer(1, 0.35 * cm))
+        story.append(Spacer(1, 0.25 * cm))
 
-        # جدول البيانات المساحية والإحداثية
+        # بطاقة GIS السريعة
         meta_rows = [
             [
                 Paragraph(_shape_ar(f"{bm.get('area_feddan', '-')} فدان"), body_style),
-                Paragraph(_shape_ar("المساحة بالفدان"), body_style),
+                Paragraph(_shape_ar("المساحة (فدان)"), body_style),
                 Paragraph(_shape_ar(f"{bm.get('area_sqkm', '-')} كم²"), body_style),
-                Paragraph(_shape_ar("المساحة بالكيلومتر"), body_style),
+                Paragraph(_shape_ar("المساحة (كم²)"), body_style),
             ],
             [
                 Paragraph(_shape_ar(f"{bm.get('utm_easting', '-')}E, {bm.get('utm_northing', '-')}N"), body_style),
-                Paragraph(_shape_ar("إحداثيات UTM 36N"), body_style),
+                Paragraph(_shape_ar("UTM 36N"), body_style),
                 Paragraph(_shape_ar(f"{bm.get('center_lat', '-')}, {bm.get('center_lon', '-')}"), body_style),
                 Paragraph(_shape_ar("المركز (WGS84)"), body_style),
             ],
         ]
-        meta_tbl = Table(meta_rows, colWidths=[4.8 * cm, 4.1 * cm, 4.8 * cm, 4.1 * cm])
+        meta_tbl = Table(meta_rows, colWidths=[4.8 * cm, 4.2 * cm, 4.8 * cm, 4.2 * cm])
         meta_tbl.setStyle(
             TableStyle([
                 ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
-                ("GRID", (0, 0), (-1, -1), 0.6, colors.HexColor("#CBD5E1")),
-                ("TOPPADDING", (0, 0), (-1, -1), 6),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
                 ("LEFTPADDING", (0, 0), (-1, -1), 6),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 6),
             ])
         )
         story.append(meta_tbl)
-        story.append(Spacer(1, 0.35 * cm))
+        story.append(Spacer(1, 0.25 * cm))
 
-        # نص التقرير الجيولوجي
-        story.append(Paragraph(_shape_ar("أولاً: التحليل الجيولوجي والفني (بناءً على الصور الفضائية الحية)"), h2_style))
-        for raw_ln in (ai_report_md or "").splitlines():
-            clean_ln = raw_ln.strip().lstrip("#").strip()
-            if not clean_ln:
-                continue
-            clean_ln = clean_ln.replace("**", "").replace("`", "")
-            story.append(Paragraph(_shape_ar(escape(clean_ln)), body_style))
+        # 1) تحليل الصور و 2) تقرير الـ GIS
+        story.append(Paragraph(_shape_ar("أولاً: تحليل الصور الفضائية وتقرير الـ GIS"), h2_style))
+        for raw_ln in (gis_report_md or "").splitlines():
+            clean_ln = raw_ln.strip().lstrip("#").strip().replace("**", "").replace("`", "")
+            if clean_ln:
+                story.append(Paragraph(_shape_ar(escape(clean_ln)), body_style))
 
-        # جدول نقط الحفر وعروق الكوارتز
-        if site_layout:
-            story.append(Spacer(1, 0.25 * cm))
-            story.append(Paragraph(_shape_ar("ثانياً: ملخص عروق الكوارتز ونقط الحفر ومرافق الموقع (KML)"), h2_style))
-
+        # جدول نقط الحفر المختصر
+        if site_layout and site_layout.get("drill_points"):
+            story.append(Spacer(1, 0.2 * cm))
+            story.append(Paragraph(_shape_ar("نقط الحفر وعروق الكوارتز ومرافق الموقع (KML)"), h2_style))
             drill_rows = [[
-                Paragraph(_shape_ar("الزاوية"), body_style),
-                Paragraph(_shape_ar("العمق"), body_style),
-                Paragraph(_shape_ar("الإحداثيات (Lat, Lon)"), body_style),
-                Paragraph(_shape_ar("الهدف الجيولوجي"), body_style),
+                Paragraph(_shape_ar("العمق / الزاوية"), body_style),
+                Paragraph(_shape_ar("الإحداثيات"), body_style),
+                Paragraph(_shape_ar("الهدف"), body_style),
                 Paragraph(_shape_ar("الكود"), body_style),
             ]]
             for dp in site_layout.get("drill_points", []):
                 drill_rows.append([
-                    Paragraph(_shape_ar(dp["angle"]), caption_style),
-                    Paragraph(_shape_ar(dp["depth"]), caption_style),
+                    Paragraph(_shape_ar(f"{dp['depth']} | {dp['angle']}"), caption_style),
                     Paragraph(_shape_ar(f"{dp['lat']}, {dp['lon']}"), caption_style),
                     Paragraph(_shape_ar(dp["target"]), caption_style),
                     Paragraph(_shape_ar(dp["id"]), caption_style),
                 ])
-            d_tbl = Table(drill_rows, colWidths=[2.3 * cm, 2.0 * cm, 3.8 * cm, 7.2 * cm, 2.5 * cm])
+            d_tbl = Table(drill_rows, colWidths=[3.4 * cm, 4.0 * cm, 8.2 * cm, 2.4 * cm])
             d_tbl.setStyle(
                 TableStyle([
                     ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E2E8F0")),
                     ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
-                    ("TOPPADDING", (0, 0), (-1, -1), 5),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                    ("TOPPADDING", (0, 0), (-1, -1), 4),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
                 ])
             )
             story.append(d_tbl)
-            story.append(Spacer(1, 0.25 * cm))
 
-            veins_summary = " | ".join(
-                [f"{v['id']} ({v['direction']})" for v in site_layout.get("quartz_veins", [])]
-            )
-            if veins_summary:
-                story.append(Paragraph(_shape_ar(f"مسارات عروق الكوارتز المدرجة في KML: {veins_summary}"), body_style))
-
-            fac_summary = " | ".join([f['name'] for f in site_layout.get("facilities", [])])
-            if fac_summary:
-                story.append(Paragraph(_shape_ar(f"المرافق والمداخل المدرجة في KML: {fac_summary}"), body_style))
-
-        # الصور الفضائية الحية المرفقة
+        # الصور الفضائية الحية المرفقة مباشرة ضمن التقرير المختصر
         if layer_items:
-            story.append(PageBreak())
-            story.append(Paragraph(_shape_ar("ثالثاً: مرفق الصور الفضائية الحية وتحليل الـ GIS"), h2_style))
+            story.append(Spacer(1, 0.25 * cm))
+            story.append(Paragraph(_shape_ar("ثانياً: الصور الفضائية الحية المرفقة"), h2_style))
             for it in layer_items:
                 if not it.get("png"):
                     continue
-                story.append(Paragraph(_shape_ar(f"{it.get('ar_name', '')} — ({it.get('sat', '')})"), body_style))
-                story.append(Paragraph(_shape_ar(it.get("gis_note", "")), caption_style))
+                story.append(Paragraph(_shape_ar(f"{it.get('ar_name', '')} ({it.get('sat', '')})"), caption_style))
                 img_io = io.BytesIO(it["png"])
-                rl_img = RLImage(img_io, width=14.5 * cm, height=9.2 * cm, kind="proportional")
+                rl_img = RLImage(img_io, width=13.5 * cm, height=8.2 * cm, kind="proportional")
                 story.append(rl_img)
-                story.append(Spacer(1, 0.3 * cm))
+                story.append(Spacer(1, 0.2 * cm))
 
         # صور الموقع الميدانية إن وجدت
         if field_photos:
-            story.append(Paragraph(_shape_ar("رابعاً: صور الموقع الميدانية المرفقة"), h2_style))
+            story.append(Paragraph(_shape_ar("صور الموقع الميدانية"), h2_style))
             for fp in field_photos:
                 if not fp.get("png"):
                     continue
-                story.append(Paragraph(_shape_ar(fp.get("name", "صورة ميدانية")), body_style))
+                story.append(Paragraph(_shape_ar(fp.get("name", "صورة ميدانية")), caption_style))
                 fp_io = io.BytesIO(fp["png"])
-                rl_fp = RLImage(fp_io, width=13.5 * cm, height=8.5 * cm, kind="proportional")
+                rl_fp = RLImage(fp_io, width=12.5 * cm, height=7.8 * cm, kind="proportional")
                 story.append(rl_fp)
-                story.append(Spacer(1, 0.25 * cm))
+                story.append(Spacer(1, 0.2 * cm))
+
+        # 3) التقرير المختصر والاحترافي من Gemini في الآخر
+        story.append(Spacer(1, 0.2 * cm))
+        story.append(Paragraph(_shape_ar("ثالثاً: الخلاصة الجيولوجية المختصرة (Gemini)"), h2_style))
+        for raw_ln in (ai_report_md or "").splitlines():
+            clean_ln = raw_ln.strip().lstrip("#").strip().replace("**", "").replace("`", "")
+            if clean_ln:
+                story.append(Paragraph(_shape_ar(escape(clean_ln)), body_style))
 
         doc.build(story)
         buf.seek(0)
@@ -1427,7 +1398,7 @@ def build_printable_arabic_html_report(
             )
 
     photos_section = (
-        f'<hr style="margin: 24px 0; border: none; border-top: 1px solid #cbd5e1;" />'
+        f'<hr style="margin: 20px 0; border: none; border-top: 1px solid #cbd5e1;" />'
         f'<section><h3>صور الموقع الميدانية المرفقة</h3>{"".join(photos_html)}</section>'
         if photos_html
         else ""
@@ -1445,7 +1416,7 @@ def build_printable_arabic_html_report(
     color: #0f172a;
     margin: 0;
     padding: 24px;
-    line-height: 1.75;
+    line-height: 1.7;
   }}
   .page {{
     max-width: 960px;
@@ -1453,34 +1424,30 @@ def build_printable_arabic_html_report(
     background: #ffffff;
     border: 1px solid #e2e8f0;
     border-radius: 12px;
-    padding: 28px 32px;
+    padding: 26px 30px;
   }}
   .banner {{
     border-right: 6px solid #000000;
     background: #0f172a;
     color: #f8fafc;
-    padding: 18px 22px;
+    padding: 16px 20px;
     border-radius: 8px;
-    margin-bottom: 22px;
+    margin-bottom: 20px;
   }}
   .banner h1 {{
     margin: 0 0 6px 0;
-    font-size: 20px;
+    font-size: 19px;
     color: #f3d26b;
   }}
   .meta {{
     font-size: 13px;
     color: #cbd5e1;
   }}
-  h2, h3, h4 {{
-    color: #1e293b;
-    margin-top: 20px;
-  }}
   .layer-card {{
     border: 1px solid #cbd5e1;
     border-radius: 10px;
-    padding: 14px 16px;
-    margin-bottom: 18px;
+    padding: 12px 14px;
+    margin-bottom: 14px;
     background: #ffffff;
     page-break-inside: avoid;
   }}
@@ -1489,7 +1456,7 @@ def build_printable_arabic_html_report(
     flex-wrap: wrap;
     gap: 10px;
     align-items: center;
-    margin-bottom: 8px;
+    margin-bottom: 6px;
   }}
   .sat-badge {{
     background: #fef3c7;
@@ -1507,9 +1474,9 @@ def build_printable_arabic_html_report(
     font-size: 12px;
   }}
   .gis-text {{
-    margin: 6px 0 12px 0;
+    margin: 4px 0 10px 0;
     color: #334155;
-    font-size: 14px;
+    font-size: 13.5px;
   }}
   .img-box {{
     text-align: center;
@@ -1525,33 +1492,27 @@ def build_printable_arabic_html_report(
 <body>
   <div class="page">
     <div class="banner">
-      <h1>شركة عبر الجبال للتعدين — التقرير الجيولوجي الرسمي والاستشعار عن بُعد</h1>
+      <h1>شركة عبر الجبال للتعدين — التقرير الجيولوجي المختصر</h1>
       <div class="meta">التاريخ: {REPORT_DATE_STR} | البلوك: {escape(block_titles)}</div>
     </div>
 
-    <section>
-      {md_to_simple_html(ai_report_md)}
-    </section>
-
-    <hr style="margin: 24px 0; border: none; border-top: 1px solid #cbd5e1;" />
-
-    <section>
-      {md_to_simple_html(gis_report_md)}
-    </section>
-
-    <hr style="margin: 24px 0; border: none; border-top: 1px solid #cbd5e1;" />
-
-    <section>
-      <h3>صور الأقمار الصناعية الحية المرفقة</h3>
-      {"".join(cards_html)}
-    </section>
-
+    <section>{md_to_simple_html(gis_report_md)}</section>
+    <hr style="margin: 18px 0; border: none; border-top: 1px solid #cbd5e1;" />
+    <section><h3>الصور الفضائية الحية المرفقة</h3>{"".join(cards_html)}</section>
     {photos_section}
+    <hr style="margin: 18px 0; border: none; border-top: 1px solid #cbd5e1;" />
+    <section><h3>الخلاصة الجيولوجية المختصرة (Gemini)</h3>{md_to_simple_html(ai_report_md)}</section>
   </div>
 </body>
 </html>
 """
     return html_doc.encode("utf-8")
+
+
+def _detect_image_mime(img_bytes: bytes) -> str:
+    if img_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    return "image/jpeg"
 
 
 def generate_real_satellite_ai_report(
@@ -1571,7 +1532,7 @@ def generate_real_satellite_ai_report(
 
     effective_key = resolve_gemini_api_key(api_key)
     if not effective_key:
-        return "⚠️ أدخل مفتاح `GEMINI_API_KEY` في الخانة المخصصة أو في `Secrets` لتوليد التقرير."
+        return "⚠️ أدخل مفتاح `GEMINI_API_KEY` لتوليد الخلاصة المختصرة من Gemini."
 
     real_imgs = [it for it in (layer_items_context or []) if it.get("is_real_satellite") and it.get("png")]
 
@@ -1633,18 +1594,19 @@ def generate_real_satellite_ai_report(
 
         prompt = f"""
 أنت كبير جيولوجيي الاستكشاف والاستشعار عن بُعد في شركة (عبر الجبال للتعدين).
-اكتب تقريراً جيولوجياً فنياً رسمياً وشاملاً ومختصراً باللغة العربية السليمة إملائياً بتاريخ ({REPORT_DATE_STR}) بناءً على الصور الفضائية الحقيقية المرفقة فعلياً من Google Earth Engine.
+اكتب تقريراً جيولوجياً مختصراً ومركزاً واحترافياً باللغة العربية السليمة بتاريخ ({REPORT_DATE_STR}) يوضع في نهاية تقرير الصور والـ GIS كخلاصة تنفيذية سريعة.
 
-قواعد صارمة جداً:
-1. التقرير يجب أن يعتمد فقط على الصور الفضائية الحقيقية المرفقة فعلياً وعلى إحداثيات ومساحة البلوك.
-2. ممنوع تماماً اختلاق أو ادعاء أرقام احتمالية أو نتائج تحاليل كيميائية أو درجات ذهب غير موجودة في الصور المرفقة.
-3. إذا كانت الصور الفضائية الحقيقية متوفرة، حلّل بوضوح وبأسلوب جيولوجي احترافي ما يظهر بصرياً في كل صورة مرفقة (التضاريس، الأودية، الخطيات البنيوية، نطاقات أكاسيد الحديد والجوسان، نطاقات عروق الكوارتز والتحول الطيني في SWIR، وبيانات الرادار والتظليل التضاريسي)، وأشر إلى أن مسارات عروق الكوارتز ونقط الحفر والكنتور والمرافق (المعسكر، المداخل/المخارج، الإدارة، الطواحين) المدمجة في ملف KML مواقع تخطيطية للمعاينة الميدانية وتحتاج تحققاً حقلياً ومخبرياً.
-4. إذا لم تتوفر صور فضائية حقيقية في هذه المحاولة (real_satellite_images_count == 0)، اكتب بصراحة تامة أنه لم يتم سحب صور فضائية حية من Google Earth Engine لهذا البلوك دون أي بيانات تقديرية أو افتراضية.
+قواعد صارمة:
+1. التقرير يجب أن يكون مختصراً (من 5 إلى 8 نقاط أو فقرة مركّزة) وسريع القراءة دون إطالة أو تكرار.
+2. اعتمد فقط على الصور الفضائية الحقيقية المرفقة فعلياً وعلى بيانات الـ GIS والإحداثيات.
+3. ممنوع تماماً اختلاق أو ادعاء أرقام احتمالية أو نتائج تحاليل كيميائية أو درجات ذهب غير موجودة في الصور المرفقة.
+4. وضّح بإيجاز الملاحظات البصرية الأساسية في الصور المرفقة، وأولوية التحقق الميداني لعروق الكوارتز ونقط الحفر ومسارات الدخول والخروج الموجودة في ملف KML (مع التنبيه أنها مواقع تخطيطية للمعاينة الميدانية).
+5. إذا لم تتوفر صور فضائية حقيقية (real_satellite_images_count == 0)، اذكر بوضوح أنه لم يتم سحب صور فضائية حية من GEE لهذا البلوك.
 
 بيانات البلوك:
 {json.dumps(block_meta, ensure_ascii=False, indent=2)}
 
-الصور الفضائية الحقيقية المرفقة:
+الصور الفضائية المرفقة:
 {json.dumps(layers_meta, ensure_ascii=False, indent=2)}
 
 ملخص الـ GIS:
@@ -1660,7 +1622,10 @@ def generate_real_satellite_ai_report(
             for fp in (field_photos_context or []):
                 if fp.get("png"):
                     contents_payload.append(
-                        types.Part.from_bytes(data=fp["png"], mime_type="image/jpeg")
+                        types.Part.from_bytes(
+                            data=fp["png"],
+                            mime_type=_detect_image_mime(fp["png"]),
+                        )
                     )
 
         return _call_gemini_with_retry(client, contents_payload)
@@ -1669,7 +1634,7 @@ def generate_real_satellite_ai_report(
 
 
 # ==========================================
-# الشريط الجانبي (بدون إضافة شعار)
+# الشريط الجانبي
 # ==========================================
 with st.sidebar:
     st.markdown("### ⛏️ عبر الجبال للتعدين")
@@ -1733,10 +1698,11 @@ with st.sidebar:
 st.markdown(
     """
     <div class="hero-banner">
-        <p class="hero-title">🛰️ منصة عبر الجبال للتعدين — استكشاف البلوكات والصور الفضائية الحية</p>
+        <p class="hero-title">🛰️ منصة عبر الجبال للتعدين — تحليل الصور ← الـ GIS ← خلاصة Gemini</p>
         <p class="hero-sub">
-            عرض حدود البلوكات التعدينية (حتى 270 بلوكاً أو أكثر) باللون الأسود على الخريطة الفضائية،
-            وسحب صور الأقمار الصناعية الحية وتصدير ملف KML الشامل (عروق الكوارتز، نقط الحفر، الكنتور، المعسكر، المداخل/المخارج، الإدارة، والطواحين) مع تقرير PDF جيولوجي رسمي.
+            عرض حدود البلوكات باللون الأسود على القمر الصناعي، وسحب صور الأقمار الصناعية الحية وتصدير
+            <strong>ملف KML دقيق</strong> (عروق الكوارتز، نقط الحفر، الكنتور، المداخل والمخارج، المعسكر، الإدارة، والطواحين)
+            مع <strong>تقرير PDF واحد مختصر ومرئي</strong>.
         </p>
     </div>
     """,
@@ -1797,14 +1763,14 @@ if all_bounds:
     lons = [pt[1] for pt in all_bounds]
     m_all.fit_bounds([[min(lats), min(lons)], [max(lats), max(lons)]])
 
-st_folium(m_all, width="100%", height=460, key="map_all_blocks_black")
+st_folium(m_all, width="100%", height=450, key="map_all_blocks_black")
 
 
 # ==========================================
-# تحت الخريطة: اختيار البلوك + التحليل الفضائي الحقيقي + KML الشامل + PDF الرسمي
+# تحت الخريطة: اختيار البلوك + التسلسل (صور -> GIS -> Gemini) + PDF + KML
 # ==========================================
 st.divider()
-st.subheader("🎯 اختيار البلوك والتحليل الفضائي الحقيقي وتصدير KML الشامل وتقرير PDF")
+st.subheader("🎯 اختيار البلوك والتحليل الفضائي وتصدير PDF + KML")
 
 selected_block_name = st.selectbox(
     f"اختر البلوك المطلوب من البلوكات المتاحة ({len(block_names)} بلوك):",
@@ -1830,7 +1796,7 @@ final_gemini_key = resolve_gemini_api_key(gemini_key)
 
 extra_notes = st.text_area(
     "ملاحظات ميدانية أو جيولوجية إضافية للبلوك (اختياري):",
-    height=75,
+    height=70,
     placeholder="اكتب أي ملاحظات حقيقية عن هذا البلوك لتضمينها في التقرير...",
 )
 
@@ -1838,7 +1804,7 @@ if "real_sat_results" not in st.session_state:
     st.session_state.real_sat_results = {}
 
 run_real_analysis = st.button(
-    "🛰️ سحب الصور الفضائية الحية وإصدار تقرير PDF الجيولوجي وملف KML الشامل",
+    "🛰️ تنفيذ التحليل (صور ← GIS ← Gemini) وإصدار ملف PDF وملف KML",
     type="primary",
     use_container_width=True,
 )
@@ -1846,7 +1812,7 @@ run_real_analysis = st.button(
 result_cache_key = f"{selected_block_name}_{start_date}_{end_date}_{scenes_per_sat}_{ee_ok}"
 
 if run_real_analysis:
-    with st.spinner(f"جاري سحب الصور الفضائية الحية وإعداد التقرير الجيولوجي وملف KML الشامل ({selected_block_name})..."):
+    with st.spinner(f"جاري تحليل الصور والـ GIS وتوليد خلاصة Gemini وملفي PDF + KML ({selected_block_name})..."):
         real_items, diagnostics, min_elev, max_elev = fetch_real_gee_layer_images(
             geom=bm.get("geometry"),
             ee_connected=ee_ok,
@@ -1913,9 +1879,9 @@ if active_res:
     diags = active_res["diagnostics"]
 
     if r_items:
-        st.success(f"✅ تم سحب **{len(r_items)}** صورة فضائية حقيقية للبلوك **{selected_block_name}** وإعداد ملف KML الشامل وتقرير PDF.")
+        st.success(f"✅ تم سحب **{len(r_items)}** صورة فضائية حقيقية للبلوك **{selected_block_name}** وتجهيز ملف PDF وملف KML.")
     else:
-        st.error("❌ لم يتم سحب صور فضائية حية من Google Earth Engine لهذا البلوك.")
+        st.warning("⚠️ لم يتم سحب صور فضائية حية من Google Earth Engine لهذا البلوك في هذه المحاولة.")
         for d in diags:
             st.caption(f"• {d}")
 
@@ -1928,12 +1894,12 @@ if active_res:
     )
     pdf_bytes = active_res.get("pdf_bytes")
 
-    st.subheader("📦 تحميل الملفات والتقارير الرسمية")
-    ex1, ex2, ex3, ex4 = st.columns(4)
+    st.subheader("📦 تحميل الملفين المطلوبين (PDF + KML)")
+    ex1, ex2, ex3 = st.columns(3)
     with ex1:
         if pdf_bytes:
             st.download_button(
-                label="📕 تحميل التقرير الجيولوجي الرسمي (PDF)",
+                label="📕 تحميل التقرير الجيولوجي (PDF)",
                 data=pdf_bytes,
                 file_name=f"Abbar_Al_Jibal_{selected_block_name}_Geological_Report_{REPORT_DATE_STR}.pdf",
                 mime="application/pdf",
@@ -1941,7 +1907,7 @@ if active_res:
             )
         else:
             st.download_button(
-                label="📄 تحميل التقرير الكامل للطباعة PDF (HTML)",
+                label="📄 تحميل التقرير الجيولوجي (HTML للطباعة PDF)",
                 data=html_bytes,
                 file_name=f"Abbar_Al_Jibal_{selected_block_name}_Geological_Report_{REPORT_DATE_STR}.html",
                 mime="text/html",
@@ -1949,65 +1915,46 @@ if active_res:
             )
     with ex2:
         st.download_button(
-            label="🌍 تحميل ملف KML الشامل (.kml)",
+            label="🌍 تحميل ملف الخريطة والطبقات (.KML)",
             data=kml_full_bytes,
-            file_name=f"Abbar_Al_Jibal_{selected_block_name}_Full_Site_Veins_Drills_{REPORT_DATE_STR}.kml",
+            file_name=f"Abbar_Al_Jibal_{selected_block_name}_Quartz_Drills_Access_{REPORT_DATE_STR}.kml",
             mime="application/vnd.google-earth.kml+xml",
             use_container_width=True,
         )
     with ex3:
         st.download_button(
-            label="📦 تحميل حزمة KMZ الشاملة (.kmz)",
+            label="📦 تحميل حزمة مضغوطة (.KMZ)",
             data=kmz_full_bytes,
-            file_name=f"Abbar_Al_Jibal_{selected_block_name}_Full_Site_Veins_Drills_{REPORT_DATE_STR}.kmz",
+            file_name=f"Abbar_Al_Jibal_{selected_block_name}_Full_Site_{REPORT_DATE_STR}.kmz",
             mime="application/vnd.google-earth.kmz",
             use_container_width=True,
         )
-    with ex4:
-        st.download_button(
-            label="📄 تحميل التقرير بالصور (HTML)",
-            data=html_bytes,
-            file_name=f"Abbar_Al_Jibal_{selected_block_name}_Report_{REPORT_DATE_STR}.html",
-            mime="text/html",
-            use_container_width=True,
-        )
 
-    st.markdown("### 📑 التقرير الجيولوجي الرسمي")
-    st.markdown(active_res["ai_report"])
-
-    st.markdown("### 🗺️ بيانات الـ GIS وعناصر ملف KML الشامل")
+    # 1 & 2: تحليل الصور + تقرير الـ GIS
     st.markdown(active_res["gis_report"])
 
     if r_items:
-        st.markdown("### 🛰️ الصور الفضائية الحية المسحوبة")
+        st.markdown("### 🛰️ الصور الفضائية الحية")
         for it in r_items:
-            st.markdown(f"**{it['ar_name']}** — المصدر: `{it['sat']}` | المرجع: `{it['avg_val']}`")
+            st.markdown(f"**{it['ar_name']}** — `{it['sat']}` | `{it['avg_val']}`")
             st.caption(it["gis_note"])
             st.image(it["png"], use_container_width=True)
-            st.divider()
 
     if active_res.get("field_photos"):
-        st.markdown("### 📸 صور الموقع الميدانية المرفقة")
+        st.markdown("### 📸 صور الموقع الميدانية")
         for fp in active_res["field_photos"]:
             st.markdown(f"**{fp['name']}**")
             st.image(fp["png"], use_container_width=True)
-            st.divider()
+
+    # 3: تقرير Gemini المختصر والاحترافي في الآخر
+    st.markdown("### ✨ الخلاصة الجيولوجية المختصرة (Gemini)")
+    st.markdown(active_res["ai_report"])
 else:
-    st.info("اضغط زر **«سحب الصور الفضائية الحية وإصدار تقرير PDF الجيولوجي وملف KML الشامل»** أعلاه لتوليد التقرير والصور، أو حمّل ملف KML الشامل مباشرة:")
-    k1, k2 = st.columns(2)
-    with k1:
-        st.download_button(
-            label="🌍 تحميل ملف KML الشامل (.kml)",
-            data=kml_full_bytes,
-            file_name=f"Abbar_Al_Jibal_{selected_block_name}_Full_Site_Veins_Drills_{REPORT_DATE_STR}.kml",
-            mime="application/vnd.google-earth.kml+xml",
-            use_container_width=True,
-        )
-    with k2:
-        st.download_button(
-            label="📦 تحميل حزمة KMZ الشاملة (.kmz)",
-            data=kmz_full_bytes,
-            file_name=f"Abbar_Al_Jibal_{selected_block_name}_Full_Site_Veins_Drills_{REPORT_DATE_STR}.kmz",
-            mime="application/vnd.google-earth.kmz",
-            use_container_width=True,
-        )
+    st.info("اضغط زر **«تنفيذ التحليل (صور ← GIS ← Gemini) وإصدار ملف PDF وملف KML»** أعلاه، أو حمّل ملف KML مباشرة:")
+    st.download_button(
+        label="🌍 تحميل ملف الخريطة والطبقات (.KML)",
+        data=kml_full_bytes,
+        file_name=f"Abbar_Al_Jibal_{selected_block_name}_Quartz_Drills_Access_{REPORT_DATE_STR}.kml",
+        mime="application/vnd.google-earth.kml+xml",
+        use_container_width=True,
+    )
