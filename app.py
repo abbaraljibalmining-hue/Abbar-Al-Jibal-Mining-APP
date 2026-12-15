@@ -3,11 +3,11 @@
 منظومة عبر الجبال للتعدين المتكاملة (Python + QGIS/GDAL + 4 أقمار استكشاف + Gemini API)
 """
 
-import os
 import json
 import math
+import os
 from pathlib import Path
-from typing import List, Dict, Any, Tuple
+from typing import Any, Dict, List, Tuple
 
 try:
     import numpy as np
@@ -90,6 +90,15 @@ def polygon_area_km2(vertices_lat_lon: List[Tuple[float, float]]) -> float:
 
 
 def centroid_and_bbox(vertices_lat_lon: List[Tuple[float, float]]) -> Dict[str, Any]:
+    if not vertices_lat_lon:
+        return {
+            "centroid_lat": 0.0,
+            "centroid_lon": 0.0,
+            "min_lat": 0.0,
+            "max_lat": 0.0,
+            "min_lon": 0.0,
+            "max_lon": 0.0,
+        }
     lats = [v[0] for v in vertices_lat_lon]
     lons = [v[1] for v in vertices_lat_lon]
     return {
@@ -160,12 +169,14 @@ class GoldQGISAnalyzer:
         return band, ds
 
     @staticmethod
-    def _write_geotiff(out_path: str, array2d, ref_ds=None):
+    def _write_geotiff(out_path: str, array2d, ref_ds=None) -> bool:
         if not HAS_GDAL or not HAS_NUMPY or array2d is None:
             return False
         driver = gdal.GetDriverByName("GTiff")
         rows, cols = array2d.shape
         out_ds = driver.Create(out_path, cols, rows, 1, gdal.GDT_Float32)
+        if out_ds is None:
+            return False
         if ref_ds is not None:
             out_ds.SetGeoTransform(ref_ds.GetGeoTransform())
             out_ds.SetProjection(ref_ds.GetProjection())
@@ -174,17 +185,18 @@ class GoldQGISAnalyzer:
         out_band.SetNoDataValue(-9999.0)
         out_band.FlushCache()
         out_ds.FlushCache()
+        out_ds = None
         return True
 
     def compute_topography_from_dem(self, dem_path: str, block_out_dir: Path) -> Dict[str, Any]:
         topo_summary = {
-            "dem_available": os.path.exists(dem_path),
+            "dem_available": bool(dem_path) and os.path.exists(dem_path),
             "slope_tif": None,
             "aspect_tif": None,
             "hillshade_tif": None,
             "gold_terrain_notes": "تحليل الطوبوغرافيا لتحديد الأودية، المنحدرات، ومناطق انكشاف عروق الكوارتز.",
         }
-        if not HAS_GDAL or not os.path.exists(dem_path):
+        if not HAS_GDAL or not dem_path or not os.path.exists(dem_path):
             return topo_summary
 
         slope_out = str(block_out_dir / "topo_slope_deg.tif")
@@ -236,6 +248,7 @@ class GoldQGISAnalyzer:
             iron_oxide_score = round(float(np.nanpercentile(iron_idx, 85)), 3)
             clay_oh_score = round(float(np.nanpercentile(clay_idx, 85)), 3)
 
+        ds_ref = None
         topo_info = self.compute_topography_from_dem(dem_path, block_out)
 
         qgis_project_spec = {
@@ -271,7 +284,11 @@ class GoldQGISAnalyzer:
         }
 
 
-def generate_executive_report_with_gemini(analysis_payload: Dict[str, Any], api_key: str = "") -> str:
+def generate_executive_report_with_gemini(
+    analysis_payload: Dict[str, Any],
+    api_key: str = "",
+    model_name: str = "gemini-2.5-flash",
+) -> str:
     effective_key = api_key or os.environ.get("GEMINI_API_KEY", "")
     prompt = f"""
 أنت كبير جيولوجيين ومحللي نظم معلومات جغرافية (GIS / QGIS) متخصص في استكشاف الذهب في الصحراء الشرقية لمصر.
@@ -290,7 +307,7 @@ def generate_executive_report_with_gemini(analysis_payload: Dict[str, Any], api_
     if HAS_GENAI and effective_key:
         client = genai.Client(api_key=effective_key)
         response = client.models.generate_content(
-            model="gemini-2.5-flash",
+            model=model_name,
             contents=prompt,
         )
         return response.text or ""
@@ -314,15 +331,14 @@ def generate_executive_report_with_gemini(analysis_payload: Dict[str, Any], api_
 """.strip()
 
 
-def run_gold_exploration_pipeline(
-    blocks_list: List[Dict[str, Any]],
-    block_code: str = "Fh65",
+def run_block_analysis_payload(
+    block_data: Dict[str, Any],
     dem_path: str = "",
     gemini_api_key: str = "",
-) -> str:
-    target_raw = next((item for item in blocks_list if item["code"].lower() == block_code.lower()), blocks_list[0])
-    verts = [(v["lat"], v["lon"]) for v in target_raw["vertices"]]
-    area = polygon_area_km2(verts)
+    model_name: str = "gemini-2.5-flash",
+) -> Dict[str, Any]:
+    verts = [(float(v["lat"]), float(v["lon"])) for v in block_data.get("vertices", [])]
+    area = float(block_data.get("area_km2") or polygon_area_km2(verts))
     geo_info = centroid_and_bbox(verts)
     bbox = {
         "min_lat": geo_info["min_lat"],
@@ -331,17 +347,19 @@ def run_gold_exploration_pipeline(
         "max_lon": geo_info["max_lon"],
     }
 
+    code = str(block_data.get("code", "ABB"))
     fetcher = SatelliteLayerFetcher()
-    layers_manifest = fetcher.fetch_layers_for_block(target_raw["code"], bbox)
+    layers_manifest = fetcher.fetch_layers_for_block(code, bbox)
 
     analyzer = GoldQGISAnalyzer()
-    qgis_res = analyzer.analyze_block(target_raw["code"], area, bbox, dem_path=dem_path)
+    qgis_res = analyzer.analyze_block(code, area, bbox, dem_path=dem_path)
 
     payload = {
         "company": "عبر الجبال للتعدين",
         "block": {
-            "code": target_raw["code"],
-            "source": target_raw.get("source", ""),
+            "code": code,
+            "source": block_data.get("source", ""),
+            "sector": block_data.get("sector", ""),
             "area_km2": round(area, 2),
             "centroid_lat": geo_info["centroid_lat"],
             "centroid_lon": geo_info["centroid_lon"],
@@ -349,5 +367,36 @@ def run_gold_exploration_pipeline(
         "satellite_layers_manifest": layers_manifest,
         "qgis_analysis": qgis_res,
     }
+    report_md = generate_executive_report_with_gemini(payload, api_key=gemini_api_key, model_name=model_name)
+    return {
+        "payload": payload,
+        "report_md": report_md,
+        "capabilities": {
+            "numpy": HAS_NUMPY,
+            "gdal": HAS_GDAL,
+            "genai": HAS_GENAI,
+        },
+    }
 
-    return generate_executive_report_with_gemini(payload, api_key=gemini_api_key)
+
+def run_gold_exploration_pipeline(
+    blocks_list: List[Dict[str, Any]],
+    block_code: str = "ABB",
+    dem_path: str = "",
+    gemini_api_key: str = "",
+    model_name: str = "gemini-2.5-flash",
+) -> str:
+    if not blocks_list:
+        return "لا توجد بلوكات متاحة في القائمة المدخلة."
+
+    target_raw = next(
+        (item for item in blocks_list if str(item.get("code", "")).lower() == block_code.lower()),
+        blocks_list[0],
+    )
+    result = run_block_analysis_payload(
+        target_raw,
+        dem_path=dem_path,
+        gemini_api_key=gemini_api_key,
+        model_name=model_name,
+    )
+    return result["report_md"]
