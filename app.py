@@ -1,9 +1,17 @@
-<!DOCTYPE html>
+import streamlit as st
+import streamlit.components.v1 as components
+
+st.set_page_config(
+    page_title="عبر الجبال للتعدين - منظومة البلوكات التعدينية",
+    layout="wide",
+)
+
+HTML_APP = r"""<!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>عبر الجبال للتعدين — منظومة البلوكات التعدينية واستكشاف الذهب</title>
+  <title>عبر الجبال للتعدين - منظومة البلوكات التعدينية واستكشاف الذهب</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -66,11 +74,9 @@
 </head>
 <body class="bg-slate-50 text-slate-900 dark:bg-jibal-navy dark:text-slate-100 min-h-screen flex flex-col">
 
-  <!-- رأس التطبيق الرئيسي — هوية عبر الجبال للتعدين -->
   <header class="sticky top-0 z-30 brand-header-gradient text-white border-b border-amber-400/30 shadow-lg">
     <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
       <div class="flex items-center gap-3.5">
-        <!-- شعار عبر الجبال للتعدين (جبال + سبائك ذهبية) -->
         <div class="w-12 h-12 rounded-2xl brand-gold-gradient flex items-center justify-center shadow-md shadow-amber-500/25 shrink-0 border border-amber-200/50">
           <svg class="w-7 h-7 text-jibal-navy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
             <path d="M2 19L8.5 7l4.5 7 3-4 6 9H2z"></path>
@@ -92,7 +98,6 @@
         </div>
       </div>
 
-      <!-- ملخص سريع للإحصاءات -->
       <div class="flex items-center gap-2 sm:gap-3 text-xs tabular-nums flex-wrap" id="headerStats">
         <div class="px-3 py-1.5 rounded-xl bg-white/10 border border-amber-300/20">
           <span class="text-slate-300">إجمالي البلوكات:</span>
@@ -109,7 +114,6 @@
       </div>
     </div>
 
-    <!-- شريط التنقل بين التبويبات الثلاثة -->
     <div class="max-w-7xl mx-auto px-4 sm:px-6 pb-3">
       <nav class="grid grid-cols-3 gap-2 bg-black/25 p-1.5 rounded-2xl border border-amber-300/15" role="tablist">
         <button type="button" data-tab="selection" id="tabBtnSelection" role="tab" aria-selected="true"
@@ -128,24 +132,20 @@
     </div>
   </header>
 
-  <!-- صندوق الرسائل والتنبيهات -->
   <div id="toastContainer" class="fixed bottom-4 left-4 right-4 sm:right-auto sm:left-6 sm:max-w-md z-50 flex flex-col gap-2 pointer-events-none"></div>
 
-  <!-- المحتوى الرئيسي -->
   <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
 
-    <!-- ===================================================================== -->
-    <!-- التبويب الأول: اختيار البلوكات، البحث، الفلترة، الفرز، والإضافة       -->
-    <!-- ===================================================================== -->
+    <!-- التبويب الأول -->
     <section id="tab-selection" class="tab-panel space-y-6">
       <div class="bg-white dark:bg-jibal-slate rounded-3xl p-4 sm:p-6 border border-amber-200/70 dark:border-amber-400/20 shadow-sm space-y-4">
         <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
             <h2 class="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
-              فهرس بلوكات استكشاف الذهب — عبر الجبال للتعدين
+              فهرس بلوكات استكشاف الذهب - عبر الجبال للتعدين
             </h2>
             <p class="text-xs text-slate-500 dark:text-slate-300">
-              اختر أي بلوك لعرض مسحه الجيولوجي التفصيلي، أو أضفه إلى قائمة المقارنة، مع معالجة آلية لأخطاء OCR وإبدال الإحداثيات.
+              البلوكات <strong>ABB</strong> و <strong>267</strong> مضافة وجاهزة فوراً بجانب كامل بلوكات الصحراء الشرقية.
             </p>
           </div>
           <div class="flex items-center gap-2 flex-wrap">
@@ -167,7 +167,7 @@
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div class="lg:col-span-2 relative">
             <label for="searchInput" class="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">بحث بالكود أو القطاع أو المصدر</label>
-            <input type="text" id="searchInput" placeholder="مثال: 267، ABB، Fh65، Bg83، مصدر 34..."
+            <input type="text" id="searchInput" placeholder="ابحث عن ABB أو 267 أو Fh65 أو Bg83..."
               class="w-full rounded-2xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-jibal-navy/70 px-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-400" />
           </div>
 
@@ -220,7 +220,7 @@
           <div>
             <h3 class="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">إضافة بلوكات جديدة (نموذج / JSON / CSV)</h3>
             <p class="text-xs text-slate-500 dark:text-slate-300">
-              أضف بلوكات مثل <strong class="text-amber-600 dark:text-amber-300">267</strong> أو <strong class="text-amber-600 dark:text-amber-300">ABB</strong> مباشرة أو عبر مصفوفة <code class="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-400/20 text-amber-900 dark:text-amber-300 font-bold">EXTRA_CUSTOM_BLOCKS</code> داخل الكود.
+              يمكنك إضافة أي بلوك جديد فوراً أو تعديل مصفوفة <code class="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-400/20 text-amber-900 dark:text-amber-300 font-bold">EXTRA_CUSTOM_BLOCKS</code>.
             </p>
           </div>
           <div class="flex items-center gap-1.5 bg-slate-100 dark:bg-jibal-navy p-1 rounded-xl self-start">
@@ -233,12 +233,12 @@
         <form id="addBlockForm" class="add-panel grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           <div>
             <label class="block text-xs font-bold mb-1">كود البلوك *</label>
-            <input type="text" id="newBlockCode" required placeholder="مثال: 267 أو ABB"
+            <input type="text" id="newBlockCode" required placeholder="مثال: ABB أو 267"
               class="w-full rounded-2xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-jibal-navy/70 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400" />
           </div>
           <div>
-            <label class="block text-xs font-bold mb-1">المصدر (32–59)</label>
-            <input type="text" id="newBlockSource" placeholder="مثال: مصدر 59 — عبر الجبال للتعدين"
+            <label class="block text-xs font-bold mb-1">المصدر (32-59)</label>
+            <input type="text" id="newBlockSource" placeholder="مثال: مصدر 59 - عبر الجبال للتعدين"
               class="w-full rounded-2xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-jibal-navy/70 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400" />
           </div>
           <div>
@@ -247,14 +247,14 @@
               class="w-full rounded-2xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-jibal-navy/70 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400" />
           </div>
           <div class="md:col-span-2 lg:col-span-3">
-            <label class="block text-xs font-bold mb-1">رؤوس المضلع (سطر لكل رأس بصيغة DMS أو عشرية، أو اتركه لتوليد مضلع شبكي أولي من الكود)</label>
+            <label class="block text-xs font-bold mb-1">رؤوس المضلع (سطر لكل رأس بصيغة DMS أو عشرية)</label>
             <textarea id="newBlockVertices" rows="4" required
-              placeholder="24° 15' 00.000&quot; N, 33° 45' 00.000&quot; E&#10;24° 15' 00.000&quot; N, 33° 52' 30.000&quot; E&#10;24° 07' 30.000&quot; N, 33° 52' 30.000&quot; E&#10;24° 07' 30.000&quot; N, 33° 45' 00.000&quot; E"
+              placeholder="24° 00' 00.000&quot; N, 34° 15' 00.000&quot; E&#10;24° 00' 00.000&quot; N, 34° 22' 30.000&quot; E&#10;23° 52' 30.000&quot; N, 34° 22' 30.000&quot; E&#10;23° 52' 30.000&quot; N, 34° 15' 00.000&quot; E"
               class="w-full rounded-2xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-jibal-navy/70 px-3.5 py-2.5 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-amber-400"></textarea>
           </div>
           <div class="md:col-span-2 lg:col-span-3">
             <label class="block text-xs font-bold mb-1">ملاحظات جيولوجية وتعدينية</label>
-            <input type="text" id="newBlockNotes" placeholder="عروق كوارتز حاملة للذهب، نطاق قص تكتوني، متابعة شركة عبر الجبال للتعدين..."
+            <input type="text" id="newBlockNotes" placeholder="عروق كوارتز حاملة للذهب - شركة عبر الجبال للتعدين"
               class="w-full rounded-2xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-jibal-navy/70 px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400" />
           </div>
           <div class="md:col-span-2 lg:col-span-3 flex items-center justify-end gap-3">
@@ -268,7 +268,7 @@
         <div id="addJsonPanel" class="add-panel hidden space-y-3">
           <label class="block text-xs font-bold">الصق كائن JSON أو مصفوفة بلوكات:</label>
           <textarea id="jsonInputArea" rows="5"
-            placeholder='[{"code":"267","source":"مصدر 59","sector":"جنوب الصحراء الشرقية","vertices":["24° 15\x27 00\" N, 33° 45\x27 00\" E","24° 15\x27 00\" N, 33° 52\x27 30\" E","24° 07\x27 30\" N, 33° 52\x27 30\" E","24° 07\x27 30\" N, 33° 45\x27 00\" E"],"notes":"بلوك 267 — عبر الجبال للتعدين"}]'
+            placeholder='[{"code":"ABB","source":"مصدر 59","sector":"جنوب الصحراء الشرقية","vertices":["24° 00\x27 00\" N, 34° 15\x27 00\" E","24° 00\x27 00\" N, 34° 22\x27 30\" E","23° 52\x27 30\" N, 34° 22\x27 30\" E","23° 52\x27 30\" N, 34° 15\x27 00\" E"],"notes":"بلوك ABB - عبر الجبال للتعدين"}]'
             class="w-full rounded-2xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-jibal-navy/70 p-3 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-amber-400"></textarea>
           <div class="flex justify-end">
             <button type="button" id="btnImportJson"
@@ -281,7 +281,7 @@
         <div id="addCsvPanel" class="add-panel hidden space-y-3">
           <label class="block text-xs font-bold">الصق أسطر CSV (الصيغة: code,source,sector,vertices_separated_by_pipe,notes):</label>
           <textarea id="csvInputArea" rows="4"
-            placeholder="ABB,مصدر 59,الصحراء الشرقية,24° 00' 00&quot; N 34° 15' 00&quot; E | 24° 00' 00&quot; N 34° 22' 30&quot; E | 23° 52' 30&quot; N 34° 22' 30&quot; E | 23° 52' 30&quot; N 34° 15' 00&quot; E,نطاق عروق كوارتز"
+            placeholder="ABB,مصدر 59,جنوب الصحراء الشرقية,24° 00' 00&quot; N 34° 15' 00&quot; E | 24° 00' 00&quot; N 34° 22' 30&quot; E | 23° 52' 30&quot; N 34° 22' 30&quot; E | 23° 52' 30&quot; N 34° 15' 00&quot; E,بلوك ABB - عبر الجبال للتعدين"
             class="w-full rounded-2xl border border-slate-300 dark:border-white/15 bg-slate-50 dark:bg-jibal-navy/70 p-3 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-amber-400"></textarea>
           <div class="flex justify-end">
             <button type="button" id="btnImportCsv"
@@ -293,9 +293,7 @@
       </div>
     </section>
 
-    <!-- ===================================================================== -->
-    <!-- التبويب الثاني: المسح الجيولوجي، عارض المضلع التفاعلي، الرؤوس، التصدير -->
-    <!-- ===================================================================== -->
+    <!-- التبويب الثاني -->
     <section id="tab-survey" class="tab-panel hidden space-y-6">
       <div class="bg-white dark:bg-jibal-slate rounded-3xl p-4 sm:p-5 border border-amber-200/70 dark:border-amber-400/20 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div class="flex flex-col sm:flex-row sm:items-center gap-3 flex-1">
@@ -383,9 +381,7 @@
       </div>
     </section>
 
-    <!-- ===================================================================== -->
-    <!-- التبويب الثالث: مقارنة البلوكات، الرسم البياني، المسافات، والتصدير   -->
-    <!-- ===================================================================== -->
+    <!-- التبويب الثالث -->
     <section id="tab-comparison" class="tab-panel hidden space-y-6">
       <div class="bg-white dark:bg-jibal-slate rounded-3xl p-4 sm:p-5 border border-amber-200/70 dark:border-amber-400/20 shadow-sm space-y-4">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -464,19 +460,30 @@
     const COMPANY_BRAND = "عبر الجبال للتعدين";
 
     const EXTRA_CUSTOM_BLOCKS = [
-      // يمكنك إضافة بلوكات مثل 267 أو ABB هنا مباشرة:
-      // {
-      //   code: "267",
-      //   source: "مصدر 59 — عبر الجبال للتعدين",
-      //   sector: "جنوب الصحراء الشرقية",
-      //   vertices: [
-      //     "24° 15' 00.000\" N, 33° 45' 00.000\" E",
-      //     "24° 15' 00.000\" N, 33° 52' 30.000\" E",
-      //     "24° 07' 30.000\" N, 33° 52' 30.000\" E",
-      //     "24° 07' 30.000\" N, 33° 45' 00.000\" E"
-      //   ],
-      //   notes: "بلوك 267 — متابعة استكشاف الذهب لشركة عبر الجبال للتعدين."
-      // }
+      {
+        code: "ABB",
+        source: "مصدر 59 - عبر الجبال للتعدين",
+        sector: "جنوب الصحراء الشرقية",
+        vertices: [
+          "24° 00' 00.000\" N, 34° 15' 00.000\" E",
+          "24° 00' 00.000\" N, 34° 22' 30.000\" E",
+          "23° 52' 30.000\" N, 34° 22' 30.000\" E",
+          "23° 52' 30.000\" N, 34° 15' 00.000\" E"
+        ],
+        notes: "بلوك ABB المعتمد ضمن سجل شركة عبر الجبال للتعدين - جنوب الصحراء الشرقية."
+      },
+      {
+        code: "267",
+        source: "مصدر 59 - عبر الجبال للتعدين",
+        sector: "جنوب الصحراء الشرقية",
+        vertices: [
+          "24° 15' 00.000\" N, 33° 45' 00.000\" E",
+          "24° 15' 00.000\" N, 33° 52' 30.000\" E",
+          "24° 07' 30.000\" N, 33° 52' 30.000\" E",
+          "24° 07' 30.000\" N, 33° 45' 00.000\" E"
+        ],
+        notes: "بلوك 267 المعتمد ضمن سجل شركة عبر الجبال للتعدين - متابعة استكشاف الذهب."
+      }
     ];
 
     const RAW_BLOCK_CODES = [
@@ -739,16 +746,16 @@
         structure: raw.structure || template.structure,
         alteration: raw.alteration || template.alteration,
         target: raw.target || template.target,
-        notes: raw.notes || `${template.lithology} ضمن ${sector} — متابعة استكشاف الذهب (${COMPANY_BRAND}).`
+        notes: raw.notes || `${template.lithology} ضمن ${sector} - متابعة استكشاف الذهب (${COMPANY_BRAND}).`
       };
     }
 
     function buildInitialDataset() {
       const list = [];
-      RAW_BLOCK_CODES.forEach((code, idx) => list.push(hydrateBlock({ code }, idx)));
       if (Array.isArray(EXTRA_CUSTOM_BLOCKS) && EXTRA_CUSTOM_BLOCKS.length > 0) {
-        EXTRA_CUSTOM_BLOCKS.forEach((item, i) => list.push(hydrateBlock(item, RAW_BLOCK_CODES.length + i)));
+        EXTRA_CUSTOM_BLOCKS.forEach((item, i) => list.push(hydrateBlock(item, i)));
       }
+      RAW_BLOCK_CODES.forEach((code, idx) => list.push(hydrateBlock({ code }, EXTRA_CUSTOM_BLOCKS.length + idx)));
       return list;
     }
 
@@ -996,7 +1003,7 @@
       state.blocks.forEach(b => {
         const opt = document.createElement("option");
         opt.value = b.id;
-        opt.textContent = `${b.code} — ${b.sector} (${b.areaKm2.toFixed(1)} كم²)`;
+        opt.textContent = `${b.code} - ${b.sector} (${b.areaKm2.toFixed(1)} كم²)`;
         if (b.id === state.selectedBlockId) opt.selected = true;
         select.appendChild(opt);
       });
@@ -1109,7 +1116,7 @@
       } else {
         const v = block.vertices[vertexIdx];
         const distKm = haversineKm(block.centroid, v);
-        titleEl.textContent = `الرأس V${vertexIdx + 1} — البلوك ${block.code}`;
+        titleEl.textContent = `الرأس V${vertexIdx + 1} - البلوك ${block.code}`;
         bodyEl.innerHTML = `
           <div>العرض: <strong>${v.lat.toFixed(5)}°</strong> <span class="font-mono text-[10px]">(${v.dmsLat})</span></div>
           <div>الطول: <strong>${v.lon.toFixed(5)}°</strong> <span class="font-mono text-[10px]">(${v.dmsLon})</span></div>
@@ -1140,623 +1147,4 @@
       ctx.fillStyle = isDark ? "#0b1528" : "#f8fafc";
       ctx.fillRect(0, 0, w, h);
 
-      ctx.strokeStyle = isDark ? "rgba(212, 175, 55, 0.08)" : "rgba(15, 23, 42, 0.06)";
-      ctx.lineWidth = 1;
-      const step = 28;
-      for (let x = 0; x <= w; x += step) {
-        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
-      }
-      for (let y = 0; y <= h; y += step) {
-        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
-      }
-
-      const block = getActiveSurveyBlock();
-      if (!block || block.vertices.length < 3) {
-        ctx.restore();
-        return;
-      }
-
-      const { minLat, maxLat, minLon, maxLon } = block.bbox;
-      const spanLat = Math.max(maxLat - minLat, 0.01);
-      const spanLon = Math.max(maxLon - minLon, 0.01);
-      const pad = 48;
-      const scale = Math.min(((w - pad * 2) / spanLon) * state.zoom, ((h - pad * 2) / spanLat) * state.zoom);
-
-      const centerLon = (minLon + maxLon) / 2;
-      const centerLat = (minLat + maxLat) / 2;
-      const toPx = (lat, lon) => ({
-        x: w / 2 + (lon - centerLon) * scale,
-        y: h / 2 - (lat - centerLat) * scale
-      });
-
-      renderedCanvasVertices = block.vertices.map((v, idx) => ({ ...toPx(v.lat, v.lon), index: idx }));
-
-      ctx.beginPath();
-      renderedCanvasVertices.forEach((pt, idx) => {
-        if (idx === 0) ctx.moveTo(pt.x, pt.y);
-        else ctx.lineTo(pt.x, pt.y);
-      });
-      ctx.closePath();
-
-      const grad = ctx.createLinearGradient(0, 0, w, h);
-      grad.addColorStop(0, "rgba(212, 175, 55, 0.30)");
-      grad.addColorStop(1, "rgba(158, 123, 27, 0.12)");
-      ctx.fillStyle = grad;
-      ctx.fill();
-
-      ctx.strokeStyle = "#d4af37";
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-
-      const cPt = toPx(block.centroid.lat, block.centroid.lon);
-      ctx.beginPath();
-      ctx.arc(cPt.x, cPt.y, 5, 0, Math.PI * 2);
-      ctx.fillStyle = "#10b981";
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = isDark ? "#0b1528" : "#ffffff";
-      ctx.stroke();
-
-      renderedCanvasVertices.forEach(pt => {
-        const isHovered = pt.index === state.hoveredVertexIndex;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, isHovered ? 8 : 5.5, 0, Math.PI * 2);
-        ctx.fillStyle = isHovered ? "#ef4444" : "#d4af37";
-        ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = isDark ? "#0b1528" : "#ffffff";
-        ctx.stroke();
-
-        ctx.font = "bold 11px Cairo, sans-serif";
-        ctx.fillStyle = isDark ? "#f8fafc" : "#0f172a";
-        ctx.fillText(`V${pt.index + 1}`, pt.x + 8, pt.y - 6);
-      });
-
-      ctx.restore();
-    }
-
-    function handleCanvasPointerMove(clientX, clientY) {
-      const canvas = document.getElementById("polygonCanvas");
-      const block = getActiveSurveyBlock();
-      if (!canvas || !block) return;
-      const rect = canvas.getBoundingClientRect();
-      const x = clientX - rect.left;
-      const y = clientY - rect.top;
-
-      let found = -1;
-      for (const pt of renderedCanvasVertices) {
-        if (Math.hypot(pt.x - x, pt.y - y) <= 16) {
-          found = pt.index;
-          break;
-        }
-      }
-      if (found !== state.hoveredVertexIndex) {
-        state.hoveredVertexIndex = found;
-        updateInspectorCard(found >= 0 ? found : null, block);
-        drawPolygonCanvas();
-      }
-    }
-
-    function getComparedBlocks() {
-      return state.blocks.filter(b => state.compareIds.has(b.id));
-    }
-
-    function renderComparisonTab() {
-      const compared = getComparedBlocks();
-      const chipsWrap = document.getElementById("compareChipsContainer");
-      chipsWrap.innerHTML = "";
-
-      if (compared.length === 0) {
-        chipsWrap.innerHTML = `<span class="text-xs text-slate-500 dark:text-slate-300">لم يتم اختيار بلوكات للمقارنة بعد. أضف بلوكات من التبويب الأول أو اضغط "+ إضافة بلوك عشوائي".</span>`;
-      } else {
-        compared.forEach(b => {
-          const chip = document.createElement("span");
-          chip.className = "inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-extrabold bg-amber-100 text-amber-950 dark:bg-amber-400/20 dark:text-amber-300 border border-amber-300/70 dark:border-amber-400/30";
-          chip.innerHTML = `
-            <span>${b.code} (${b.areaKm2.toFixed(1)} كم²)</span>
-            <button type="button" data-remove-compare="${b.id}" class="hover:text-red-600 font-black" title="إزالة">×</button>
-          `;
-          chipsWrap.appendChild(chip);
-        });
-      }
-
-      const tbody = document.getElementById("comparisonTableBody");
-      tbody.innerHTML = "";
-      compared.forEach(b => {
-        const tr = document.createElement("tr");
-        tr.className = "hover:bg-amber-50/40 dark:hover:bg-amber-400/10 transition";
-        tr.innerHTML = `
-          <td class="py-2.5 px-3 font-extrabold text-slate-900 dark:text-white">${b.code}</td>
-          <td class="py-2.5 px-3 text-xs">${b.sector}</td>
-          <td class="py-2.5 px-3 text-xs font-bold text-amber-700 dark:text-amber-300">${b.source}</td>
-          <td class="py-2.5 px-3 font-extrabold text-emerald-700 dark:text-emerald-400">${b.areaKm2.toFixed(2)} كم²</td>
-          <td class="py-2.5 px-3 text-xs text-slate-500 dark:text-slate-300">${b.pdfAreaRef}</td>
-          <td class="py-2.5 px-3 font-mono text-xs">${b.centroid.lat.toFixed(4)}°N, ${b.centroid.lon.toFixed(4)}°E</td>
-          <td class="py-2.5 px-3">
-            <button type="button" data-remove-compare="${b.id}" class="text-xs font-bold text-red-600 dark:text-red-400 hover:underline">إزالة</button>
-          </td>
-        `;
-        tbody.appendChild(tr);
-      });
-
-      const distList = document.getElementById("distancesList");
-      distList.innerHTML = "";
-      if (compared.length < 2) {
-        distList.innerHTML = `<div class="text-xs text-slate-500 dark:text-slate-300 p-3 rounded-2xl bg-slate-50 dark:bg-jibal-navy/70">اختر بلوكين أو أكثر لحساب المسافات البينية بالكيلومتر.</div>`;
-      } else {
-        for (let i = 0; i < compared.length; i++) {
-          for (let j = i + 1; j < compared.length; j++) {
-            const dKm = haversineKm(compared[i].centroid, compared[j].centroid);
-            const row = document.createElement("div");
-            row.className = "flex items-center justify-between p-2.5 rounded-2xl bg-slate-50 dark:bg-jibal-navy/70 border border-slate-200/60 dark:border-white/10";
-            row.innerHTML = `
-              <span class="font-extrabold text-slate-800 dark:text-slate-200">${compared[i].code} ↔ ${compared[j].code}</span>
-              <span class="font-extrabold text-amber-700 dark:text-amber-300">${dKm.toFixed(2)} كم</span>
-            `;
-            distList.appendChild(row);
-          }
-        }
-      }
-
-      drawComparisonChart(compared);
-      updateHeaderStats();
-    }
-
-    function drawComparisonChart(compared) {
-      const canvas = document.getElementById("comparisonChartCanvas");
-      if (!canvas) return;
-      const dpr = window.devicePixelRatio || 1;
-      const rect = canvas.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return;
-
-      canvas.width = Math.round(rect.width * dpr);
-      canvas.height = Math.round(rect.height * dpr);
-
-      const ctx = canvas.getContext("2d");
-      ctx.save();
-      ctx.scale(dpr, dpr);
-
-      const w = rect.width, h = rect.height;
-      const isDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-      ctx.clearRect(0, 0, w, h);
-
-      if (!compared || compared.length === 0) {
-        ctx.font = "bold 13px Cairo, sans-serif";
-        ctx.fillStyle = isDark ? "#cbd5e1" : "#64748b";
-        ctx.textAlign = "center";
-        ctx.fillText("لا توجد بلوكات محددة لعرض الرسم البياني", w / 2, h / 2);
-        ctx.restore();
-        return;
-      }
-
-      if (state.chartMode === "radar") {
-        const cx = w / 2, cy = h / 2 + 8;
-        const maxR = Math.min(w, h) * 0.34;
-        const axes = ["المساحة (كم²)", "خط العرض (°N)", "خط الطول (°E)"];
-
-        ctx.strokeStyle = isDark ? "rgba(212,175,55,0.22)" : "rgba(15,23,42,0.12)";
-        for (let ring = 1; ring <= 4; ring++) {
-          const r = (maxR * ring) / 4;
-          ctx.beginPath();
-          for (let a = 0; a < 3; a++) {
-            const ang = -Math.PI / 2 + (a * Math.PI * 2) / 3;
-            const px = cx + Math.cos(ang) * r;
-            const py = cy + Math.sin(ang) * r;
-            if (a === 0) ctx.moveTo(px, py);
-            else ctx.lineTo(px, py);
-          }
-          ctx.closePath();
-          ctx.stroke();
-        }
-
-        axes.forEach((label, a) => {
-          const ang = -Math.PI / 2 + (a * Math.PI * 2) / 3;
-          ctx.beginPath();
-          ctx.moveTo(cx, cy);
-          ctx.lineTo(cx + Math.cos(ang) * maxR, cy + Math.sin(ang) * maxR);
-          ctx.stroke();
-
-          ctx.font = "bold 11px Cairo, sans-serif";
-          ctx.fillStyle = isDark ? "#f1f5f9" : "#1e293b";
-          ctx.textAlign = "center";
-          ctx.fillText(label, cx + Math.cos(ang) * (maxR + 22), cy + Math.sin(ang) * (maxR + 14));
-        });
-
-        const maxArea = Math.max(...compared.map(b => b.areaKm2), 1);
-        const colors = ["#d4af37", "#10b981", "#38bdf8", "#f472b6", "#a78bfa", "#fb7185"];
-
-        compared.slice(0, 6).forEach((b, idx) => {
-          const norms = [
-            Math.max(0.2, b.areaKm2 / maxArea),
-            Math.max(0.2, (b.centroid.lat - 21) / 9),
-            Math.max(0.2, (b.centroid.lon - 31) / 6)
-          ];
-          ctx.beginPath();
-          norms.forEach((val, a) => {
-            const ang = -Math.PI / 2 + (a * Math.PI * 2) / 3;
-            const px = cx + Math.cos(ang) * maxR * val;
-            const py = cy + Math.sin(ang) * maxR * val;
-            if (a === 0) ctx.moveTo(px, py);
-            else ctx.lineTo(px, py);
-          });
-          ctx.closePath();
-          ctx.strokeStyle = colors[idx % colors.length];
-          ctx.lineWidth = 2;
-          ctx.stroke();
-          ctx.fillStyle = colors[idx % colors.length] + "28";
-          ctx.fill();
-        });
-      } else {
-        const padTop = 28, padBottom = 42, padSide = 36;
-        const chartW = w - padSide * 2, chartH = h - padTop - padBottom;
-        const maxVal = Math.max(...compared.map(b => b.areaKm2), 10);
-        const count = compared.length;
-        const slotW = chartW / count;
-        const barW = Math.min(48, slotW * 0.6);
-
-        ctx.strokeStyle = isDark ? "rgba(212,175,55,0.28)" : "rgba(15,23,42,0.18)";
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(padSide, padTop + chartH);
-        ctx.lineTo(w - padSide, padTop + chartH);
-        ctx.stroke();
-
-        compared.forEach((b, i) => {
-          const ratio = b.areaKm2 / maxVal;
-          const bH = Math.max(8, ratio * (chartH - 12));
-          const x = padSide + i * slotW + (slotW - barW) / 2;
-          const y = padTop + chartH - bH;
-
-          const grad = ctx.createLinearGradient(0, y, 0, padTop + chartH);
-          grad.addColorStop(0, "#f3d266");
-          grad.addColorStop(1, "#9e7b1b");
-          ctx.fillStyle = grad;
-
-          ctx.beginPath();
-          ctx.roundRect(x, y, barW, bH, [8, 8, 0, 0]);
-          ctx.fill();
-
-          ctx.font = "bold 11px Cairo, sans-serif";
-          ctx.fillStyle = isDark ? "#f3d266" : "#92400e";
-          ctx.textAlign = "center";
-          ctx.fillText(`${b.areaKm2.toFixed(0)}`, x + barW / 2, y - 6);
-
-          ctx.fillStyle = isDark ? "#f1f5f9" : "#1e293b";
-          ctx.fillText(b.code, x + barW / 2, padTop + chartH + 18);
-        });
-      }
-
-      ctx.restore();
-    }
-
-    function triggerDownload(filename, content, mimeType) {
-      try {
-        const blob = new Blob([content], { type: mimeType });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
-        showToast(`تم تجهيز وتنزيل الملف: ${filename}`, "success");
-      } catch (err) {
-        showToast("تعذر تنزيل الملف في هذا المتصفح.", "warn");
-      }
-    }
-
-    function exportActiveBlockGeoJson() {
-      const block = getActiveSurveyBlock();
-      if (!block) return;
-      const ring = block.vertices.map(v => [Number(v.lon.toFixed(6)), Number(v.lat.toFixed(6))]);
-      if (ring.length > 0) {
-        const first = ring[0], last = ring[ring.length - 1];
-        if (first[0] !== last[0] || first[1] !== last[1]) ring.push([...first]);
-      }
-
-      const geojson = {
-        type: "FeatureCollection",
-        name: `AberAlJibal_${block.code}`,
-        features: [{
-          type: "Feature",
-          properties: {
-            company: COMPANY_BRAND,
-            code: block.code,
-            source: block.source,
-            sector: block.sector,
-            area_km2: Number(block.areaKm2.toFixed(3)),
-            centroid_lat: Number(block.centroid.lat.toFixed(6)),
-            centroid_lon: Number(block.centroid.lon.toFixed(6)),
-            notes: block.notes
-          },
-          geometry: { type: "Polygon", coordinates: [ring] }
-        }]
-      };
-
-      triggerDownload(`AberAlJibal_${block.code}_survey.geojson`, JSON.stringify(geojson, null, 2), "application/geo+json;charset=utf-8");
-    }
-
-    function exportActiveBlockCsv() {
-      const block = getActiveSurveyBlock();
-      if (!block) return;
-      const rows = [["Company", "Vertex", "Lat_Decimal", "Lon_Decimal", "Lat_DMS", "Lon_DMS", "Distance_From_Centroid_km"].join(",")];
-      block.vertices.forEach((v, i) => {
-        const dist = haversineKm(block.centroid, v).toFixed(3);
-        rows.push([`"${COMPANY_BRAND}"`, `V${i + 1}`, v.lat.toFixed(6), v.lon.toFixed(6), `"${v.dmsLat}"`, `"${v.dmsLon}"`, dist].join(","));
-      });
-      triggerDownload(`AberAlJibal_${block.code}_vertices.csv`, rows.join("\n"), "text/csv;charset=utf-8");
-    }
-
-    function exportComparisonCsv() {
-      const compared = getComparedBlocks();
-      if (compared.length === 0) {
-        showToast("لا توجد بلوكات محددة في المقارنة لتصديرها.", "warn");
-        return;
-      }
-      const rows = [["Company", "Code", "Sector", "Source", "Computed_Area_km2", "PDF_Area_Ref", "Centroid_Lat", "Centroid_Lon", "Notes"].join(",")];
-      compared.forEach(b => {
-        rows.push([
-          `"${COMPANY_BRAND}"`, `"${b.code}"`, `"${b.sector}"`, `"${b.source}"`,
-          b.areaKm2.toFixed(3), `"${b.pdfAreaRef}"`, b.centroid.lat.toFixed(6), b.centroid.lon.toFixed(6),
-          `"${b.notes.replace(/"/g, '""')}"`
-        ].join(","));
-      });
-      triggerDownload("AberAlJibal_gold_blocks_comparison.csv", rows.join("\n"), "text/csv;charset=utf-8");
-    }
-
-    function copyActiveCoords() {
-      const block = getActiveSurveyBlock();
-      if (!block) return;
-      const lines = [
-        `${COMPANY_BRAND} — البلوك: ${block.code} (${block.source}) — ${block.sector}`,
-        `المركز: ${block.centroid.lat.toFixed(5)}° N, ${block.centroid.lon.toFixed(5)}° E`,
-        `المساحة: ${block.areaKm2.toFixed(2)} كم²`,
-        ...block.vertices.map((v, i) => `V${i + 1}: ${v.dmsLat} | ${v.dmsLon} (${v.lat.toFixed(5)}, ${v.lon.toFixed(5)})`)
-      ].join("\n");
-
-      const tempArea = document.createElement("textarea");
-      tempArea.value = lines;
-      document.body.appendChild(tempArea);
-      tempArea.select();
-      document.execCommand("copy");
-      tempArea.remove();
-      showToast(`تم نسخ إحداثيات البلوك ${block.code} (${COMPANY_BRAND}) إلى الحافظة.`, "success");
-    }
-
-    function bindEvents() {
-      document.querySelectorAll(".tab-btn").forEach(btn => {
-        btn.addEventListener("click", () => switchTab(btn.dataset.tab));
-      });
-
-      document.getElementById("searchInput").addEventListener("input", e => {
-        state.searchQuery = e.target.value;
-        state.currentPage = 1;
-        renderSelectionTab();
-      });
-
-      document.getElementById("sectorFilter").addEventListener("change", e => {
-        state.sectorFilter = e.target.value;
-        state.currentPage = 1;
-        renderSelectionTab();
-      });
-
-      document.getElementById("sortSelect").addEventListener("change", e => {
-        state.sortBy = e.target.value;
-        state.currentPage = 1;
-        renderSelectionTab();
-      });
-
-      document.getElementById("pageSizeSelect").addEventListener("change", e => {
-        state.pageSize = parseInt(e.target.value, 10) || 48;
-        state.currentPage = 1;
-        renderSelectionTab();
-      });
-
-      document.getElementById("btnSelectTop4").addEventListener("click", () => {
-        const list = getFilteredAndSortedBlocks().slice(0, 4);
-        state.compareIds.clear();
-        list.forEach(b => state.compareIds.add(b.id));
-        renderSelectionTab();
-        showToast(`تم تحديد ${list.length} بلوكات للمقارنة.`, "success");
-      });
-
-      document.getElementById("btnClearCompare").addEventListener("click", () => {
-        state.compareIds.clear();
-        renderSelectionTab();
-        showToast("تم إفراغ قائمة المقارنة.", "info");
-      });
-
-      document.getElementById("btnResetFilters").addEventListener("click", () => {
-        state.searchQuery = "";
-        state.sectorFilter = "ALL";
-        state.sortBy = "code_asc";
-        state.currentPage = 1;
-        document.getElementById("searchInput").value = "";
-        document.getElementById("sectorFilter").value = "ALL";
-        document.getElementById("sortSelect").value = "code_asc";
-        renderSelectionTab();
-      });
-
-      document.getElementById("blocksGrid").addEventListener("click", e => {
-        const btn = e.target.closest("button[data-action]");
-        if (!btn) return;
-        const action = btn.dataset.action, id = btn.dataset.id;
-        if (action === "inspect") {
-          state.selectedBlockId = id;
-          switchTab("survey");
-        } else if (action === "compare") {
-          if (state.compareIds.has(id)) state.compareIds.delete(id);
-          else state.compareIds.add(id);
-          renderSelectionTab();
-        }
-      });
-
-      document.querySelectorAll(".addmode-btn").forEach(btn => {
-        btn.addEventListener("click", () => {
-          const mode = btn.dataset.addmode;
-          document.querySelectorAll(".addmode-btn").forEach(b => {
-            b.className = b === btn
-              ? "addmode-btn px-3 py-1.5 rounded-lg text-xs font-bold brand-gold-gradient text-jibal-navy shadow-sm"
-              : "addmode-btn px-3 py-1.5 rounded-lg text-xs font-bold text-slate-600 dark:text-slate-300";
-          });
-          document.getElementById("addBlockForm").classList.toggle("hidden", mode !== "form");
-          document.getElementById("addJsonPanel").classList.toggle("hidden", mode !== "json");
-          document.getElementById("addCsvPanel").classList.toggle("hidden", mode !== "csv");
-        });
-      });
-
-      document.getElementById("addBlockForm").addEventListener("submit", e => {
-        e.preventDefault();
-        const code = document.getElementById("newBlockCode").value.trim();
-        const source = document.getElementById("newBlockSource").value.trim();
-        const sector = document.getElementById("newBlockSector").value.trim();
-        const rawVerts = document.getElementById("newBlockVertices").value.trim();
-        const notes = document.getElementById("newBlockNotes").value.trim();
-
-        const lines = rawVerts.split(/\r?\n|;/).map(s => s.trim()).filter(Boolean);
-        const newBlock = hydrateBlock({ code, source, sector, vertices: lines, notes }, state.blocks.length);
-        state.blocks.unshift(newBlock);
-        state.selectedBlockId = newBlock.id;
-        state.compareIds.add(newBlock.id);
-
-        e.target.reset();
-        renderSelectionTab();
-        showToast(`تمت إضافة البلوك ${newBlock.code} بنجاح.`, "success");
-      });
-
-      document.getElementById("btnImportJson").addEventListener("click", () => {
-        const raw = document.getElementById("jsonInputArea").value.trim();
-        if (!raw) return showToast("يرجى إدخال نص JSON أولاً.", "warn");
-        try {
-          const parsed = JSON.parse(raw);
-          const arr = Array.isArray(parsed) ? parsed : [parsed];
-          let added = 0;
-          arr.forEach(item => {
-            if (item && item.code) {
-              state.blocks.unshift(hydrateBlock(item, state.blocks.length + added));
-              added++;
-            }
-          });
-          if (added > 0) {
-            state.selectedBlockId = state.blocks[0].id;
-            renderSelectionTab();
-            showToast(`تم استيراد ${added} بلوك من JSON.`, "success");
-          } else {
-            showToast("لم يتم العثور على كائنات صالحة تحتوي على code.", "warn");
-          }
-        } catch (err) {
-          showToast("خطأ في صيغة JSON: تأكد من صحة الأقواس وعلامات التنصيص.", "warn");
-        }
-      });
-
-      document.getElementById("btnImportCsv").addEventListener("click", () => {
-        const raw = document.getElementById("csvInputArea").value.trim();
-        if (!raw) return showToast("يرجى إدخال أسطر CSV أولاً.", "warn");
-        const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-        let added = 0;
-        lines.forEach(line => {
-          const cols = line.split(",");
-          if (cols.length >= 1 && cols[0].trim()) {
-            const verts = (cols[3] || "").split("|").map(s => s.trim()).filter(Boolean);
-            state.blocks.unshift(hydrateBlock({
-              code: cols[0].trim(),
-              source: cols[1] ? cols[1].trim() : undefined,
-              sector: cols[2] ? cols[2].trim() : undefined,
-              vertices: verts,
-              notes: cols[4] ? cols[4].trim() : undefined
-            }, state.blocks.length + added));
-            added++;
-          }
-        });
-        if (added > 0) {
-          state.selectedBlockId = state.blocks[0].id;
-          renderSelectionTab();
-          showToast(`تم استيراد ${added} بلوك من CSV.`, "success");
-        }
-      });
-
-      document.getElementById("surveyBlockSelect").addEventListener("change", e => {
-        state.selectedBlockId = e.target.value;
-        state.zoom = 1.0;
-        renderSurveyTab();
-      });
-
-      document.getElementById("btnSurveyToggleCompare").addEventListener("click", () => {
-        const blk = getActiveSurveyBlock();
-        if (!blk) return;
-        if (state.compareIds.has(blk.id)) state.compareIds.delete(blk.id);
-        else state.compareIds.add(blk.id);
-        renderSurveyTab();
-        updateHeaderStats();
-      });
-
-      document.getElementById("btnZoomIn").addEventListener("click", () => {
-        state.zoom = Math.min(2.5, Number((state.zoom + 0.2).toFixed(2)));
-        drawPolygonCanvas();
-      });
-
-      document.getElementById("btnZoomOut").addEventListener("click", () => {
-        state.zoom = Math.max(0.6, Number((state.zoom - 0.2).toFixed(2)));
-        drawPolygonCanvas();
-      });
-
-      document.getElementById("btnZoomReset").addEventListener("click", () => {
-        state.zoom = 1.0;
-        drawPolygonCanvas();
-      });
-
-      const polyCanvas = document.getElementById("polygonCanvas");
-      polyCanvas.addEventListener("mousemove", e => handleCanvasPointerMove(e.clientX, e.clientY));
-      polyCanvas.addEventListener("touchstart", e => {
-        if (e.touches.length > 0) handleCanvasPointerMove(e.touches[0].clientX, e.touches[0].clientY);
-      }, { passive: true });
-      polyCanvas.addEventListener("touchmove", e => {
-        if (e.touches.length > 0) handleCanvasPointerMove(e.touches[0].clientX, e.touches[0].clientY);
-      }, { passive: true });
-
-      document.getElementById("btnExportGeoJson").addEventListener("click", exportActiveBlockGeoJson);
-      document.getElementById("btnExportBlockCsv").addEventListener("click", exportActiveBlockCsv);
-      document.getElementById("btnCopyCoords").addEventListener("click", copyActiveCoords);
-
-      document.getElementById("btnExportComparisonCsv").addEventListener("click", exportComparisonCsv);
-      document.getElementById("btnAddQuickCompare").addEventListener("click", () => {
-        const candidates = state.blocks.filter(b => !state.compareIds.has(b.id));
-        if (candidates.length === 0) return showToast("جميع البلوكات مضافة بالفعل.", "info");
-        const pick = candidates[Math.floor(Math.random() * candidates.length)];
-        state.compareIds.add(pick.id);
-        renderComparisonTab();
-        showToast(`تمت إضافة البلوك ${pick.code} للمقارنة.`, "success");
-      });
-
-      document.getElementById("tab-comparison").addEventListener("click", e => {
-        const remBtn = e.target.closest("[data-remove-compare]");
-        if (remBtn) {
-          state.compareIds.delete(remBtn.dataset.removeCompare);
-          renderComparisonTab();
-        }
-        const chartBtn = e.target.closest(".chart-mode-btn");
-        if (chartBtn) {
-          state.chartMode = chartBtn.dataset.chart;
-          document.querySelectorAll(".chart-mode-btn").forEach(b => {
-            b.className = b === chartBtn
-              ? "chart-mode-btn px-3 py-1 rounded-lg brand-gold-gradient text-jibal-navy shadow-sm"
-              : "chart-mode-btn px-3 py-1 rounded-lg text-slate-600 dark:text-slate-300";
-          });
-          drawComparisonChart(getComparedBlocks());
-        }
-      });
-
-      window.addEventListener("resize", () => {
-        if (state.activeTab === "survey") drawPolygonCanvas();
-        if (state.activeTab === "comparison") drawComparisonChart(getComparedBlocks());
-      });
-    }
-
-    window.addEventListener("DOMContentLoaded", () => {
-      bindEvents();
-      renderSelectionTab();
-    });
-  </script>
-</body>
-</html>
+      ctx
