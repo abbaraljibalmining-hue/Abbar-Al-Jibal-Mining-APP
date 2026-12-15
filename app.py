@@ -1667,3 +1667,388 @@ def generate_real_satellite_ai_report(
 {json.dumps(layers_meta, ensure_ascii=False, indent=2)}
 
 ملخص الـ GIS:
+{gis_report_context}
+"""
+
+        contents_payload = [prompt]
+        if types is not None:
+            for it in real_imgs:
+                contents_payload.append(
+                    types.Part.from_bytes(data=it["png"], mime_type="image/png")
+                )
+            for fp in (field_photos_context or []):
+                if fp.get("png"):
+                    contents_payload.append(
+                        types.Part.from_bytes(
+                            data=fp["png"],
+                            mime_type=_detect_image_mime(fp["png"]),
+                        )
+                    )
+
+        return _call_gemini_with_retry(client, contents_payload)
+    except Exception as e:
+        return f"⚠️ تعذر توليد التقرير من Gemini AI: {e}"
+
+
+# ==========================================
+# الشريط الجانبي (منظم ومريح)
+# ==========================================
+with st.sidebar:
+    st.markdown("## ⛏️ عبر الجبال للتعدين")
+    st.caption("لوحة التحكم والبيانات")
+
+    with st.expander("1. ملفات البلوكات (KML / KMZ / PDF)", expanded=True):
+        uploaded_block_files = st.file_uploader(
+            "ارفع ملفات البلوكات",
+            type=["kml", "kmz", "pdf"],
+            accept_multiple_files=True,
+            label_visibility="collapsed",
+        )
+
+    with st.expander("2. صور الموقع الميدانية", expanded=False):
+        uploaded_field_photos = st.file_uploader(
+            "ارفع صور الموقع (PNG / JPG)",
+            type=["png", "jpg", "jpeg"],
+            accept_multiple_files=True,
+            label_visibility="collapsed",
+        )
+        field_photos_list = []
+        if uploaded_field_photos:
+            for f_photo in uploaded_field_photos:
+                p_bytes = f_photo.getvalue()
+                if p_bytes:
+                    field_photos_list.append({
+                        "name": f_photo.name,
+                        "png": p_bytes,
+                    })
+            st.caption(f"تم تجهيز {len(field_photos_list)} صورة.")
+
+    with st.expander("3. إعدادات القمر الصناعي", expanded=True):
+        default_end = date(2026, 12, 14)
+        default_start = default_end - timedelta(days=180)
+        start_date = st.date_input("من تاريخ", value=default_start)
+        end_date = st.date_input("إلى تاريخ", value=default_end)
+        scenes_per_sat = st.slider("عدد المشاهد لكل قمر", min_value=1, max_value=15, value=5)
+
+    with st.expander("4. مفاتيح الربط والاتصال", expanded=True):
+        secret_gemini = resolve_gemini_api_key()
+        sidebar_gemini_input = st.text_input(
+            "مفتاح Gemini AI",
+            value=secret_gemini,
+            type="password",
+            placeholder="GEMINI_API_KEY",
+        ).strip()
+        gemini_key = resolve_gemini_api_key(sidebar_gemini_input)
+
+        ee_ok, ee_status_msg = try_init_earth_engine()
+        if ee_ok:
+            st.success(f"✅ {ee_status_msg}")
+        else:
+            st.warning(f"⚠️ {ee_status_msg}")
+
+
+# ==========================================
+# المحتوى الرئيسي (تصميم حديث ومرتب بتبويبات)
+# ==========================================
+st.markdown(
+    """
+    <div class="studio-header">
+        <div class="studio-badge">مسح جيولوجي • استشعار عن بُعد • KML & PDF</div>
+        <p class="studio-title">🛰️ منصة <span>عبر الجبال للتعدين</span> للاستكشاف والـ GIS</p>
+        <p class="studio-subtitle">
+            واجهة سلسة لعرض حدود البلوكات باللون الأسود على الخريطة الفضائية، وتنفيذ التحليل بالترتيب
+            (<strong>تحليل الصور ← تقرير الـ GIS ← خلاصة Gemini</strong>) مع تصدير ملف <strong>KML</strong> وملف <strong>PDF</strong> مختصر ومرئي.
+        </p>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+parsed_blocks = extract_blocks_from_uploaded_files(uploaded_block_files)
+if parsed_blocks:
+    blocks_list = parsed_blocks
+    st.toast(f"تم تحميل {len(blocks_list)} بلوك بنجاح", icon="✅")
+else:
+    blocks_list = make_default_sample_blocks()
+    st.caption("يتم عرض بلوكات استرشادية لحين رفع ملف البلوكات (KML / KMZ / PDF) من القائمة الجانبية.")
+
+all_metrics_map = {b["name"]: b for b in blocks_list}
+block_names = list(all_metrics_map.keys())
+
+# شريط اختيار البلوك السريع + بياناته
+top_sel_col, top_act_col = st.columns([2.4, 1.1])
+with top_sel_col:
+    selected_block_name = st.selectbox(
+        f"🎯 اختر البلوك النشط ({len(block_names)} بلوك متاح):",
+        options=block_names,
+        key="selected_block_dropdown",
+    )
+
+bm = all_metrics_map[selected_block_name]
+
+current_layout_preview = build_site_layout_and_contours(bm)
+kmz_preview_bytes = build_kmz_bytes([bm], site_layout=current_layout_preview)
+kml_preview_bytes = extract_raw_kml_bytes(kmz_preview_bytes)
+
+with top_act_col:
+    st.write("")
+    st.write("")
+    st.download_button(
+        label="🌍 تحميل سريع لملف (.KML)",
+        data=kml_preview_bytes,
+        file_name=f"Abbar_Al_Jibal_{selected_block_name}_Full_Site_{REPORT_DATE_STR}.kml",
+        mime="application/vnd.google-earth.kml+xml",
+        use_container_width=True,
+    )
+
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("البلوك النشط", bm["name"])
+m2.metric("المساحة (كم²)", f"{bm['area_sqkm']}")
+m3.metric("المساحة (فدان)", f"{bm['area_feddan']}")
+m4.metric("الإحداثيات المركزية", f"{bm['center_lat']}, {bm['center_lon']}")
+
+st.write("")
+
+# تبويبات واضحة وسلسة
+tab_map, tab_run, tab_report = st.tabs([
+    "🗺️ 1. الخريطة والبلوكات",
+    "🛰️ 2. التحليل (صور ← GIS ← Gemini)",
+    "📦 3. التقرير النهائي (PDF + KML)",
+])
+
+with tab_map:
+    m_all = folium.Map(
+        location=[blocks_list[0]["center_lat"], blocks_list[0]["center_lon"]],
+        zoom_start=7,
+        tiles=None,
+    )
+    folium.TileLayer(
+        tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        attr="Esri World Imagery",
+        name="صور فضائية (Esri)",
+        overlay=False,
+    ).add_to(m_all)
+
+    blk_fg = folium.FeatureGroup(name="حدود البلوكات (أسود)")
+    all_bounds = []
+    for b in blocks_list:
+        geom = b.get("geometry")
+        if geom is None or geom.is_empty:
+            continue
+        minx, miny, maxx, maxy = b["bounds"]
+        all_bounds.extend([[miny, minx], [maxy, maxx]])
+        is_selected = b["name"] == selected_block_name
+        folium.GeoJson(
+            geom.__geo_interface__,
+            name=b["name"],
+            tooltip=f"{b['name']} | {b['area_sqkm']} كم²",
+            style_function=lambda _, sel=is_selected: {
+                "color": "#000000",
+                "weight": 3.5 if sel else 2.2,
+                "opacity": 0.98,
+                "fillColor": "#facc15" if sel else "#000000",
+                "fillOpacity": 0.14 if sel else 0.0,
+            },
+        ).add_to(blk_fg)
+
+    blk_fg.add_to(m_all)
+    folium.LayerControl().add_to(m_all)
+
+    if all_bounds:
+        lats = [pt[0] for pt in all_bounds]
+        lons = [pt[1] for pt in all_bounds]
+        m_all.fit_bounds([[min(lats), min(lons)], [max(lats), max(lons)]])
+
+    st_folium(m_all, width="100%", height=470, key="map_all_blocks_black")
+
+if "real_sat_results" not in st.session_state:
+    st.session_state.real_sat_results = {}
+
+result_cache_key = f"{selected_block_name}_{start_date}_{end_date}_{scenes_per_sat}_{ee_ok}"
+
+with tab_run:
+    col_in1, col_in2 = st.columns([1.2, 1.8])
+    with col_in1:
+        st.text_input(
+            "مفتاح Gemini AI (اختياري إذا كان محفوظاً في Secrets)",
+            key="gemini_api_key_input",
+            type="password",
+            placeholder="GEMINI_API_KEY",
+        )
+    with col_in2:
+        extra_notes = st.text_input(
+            "ملاحظات ميدانية للبلوك (اختياري)",
+            placeholder="أضف أي ملاحظة جيولوجية أو ميدانية...",
+        )
+
+    final_gemini_key = resolve_gemini_api_key(gemini_key)
+
+    run_real_analysis = st.button(
+        "🚀 تشغيل التحليل (تحليل الصور ← تقرير GIS ← خلاصة Gemini) وتجهيز PDF + KML",
+        type="primary",
+        use_container_width=True,
+    )
+
+    if run_real_analysis:
+        with st.spinner("جاري سحب الصور الحية وإعداد تقرير الـ GIS وخلاصة Gemini وملفي PDF + KML..."):
+            real_items, diagnostics, min_elev, max_elev = fetch_real_gee_layer_images(
+                geom=bm.get("geometry"),
+                ee_connected=ee_ok,
+                start_str=str(start_date),
+                end_str=str(end_date),
+                scenes_limit=scenes_per_sat,
+            )
+            site_layout = build_site_layout_and_contours(
+                bm=bm,
+                min_elev=min_elev,
+                max_elev=max_elev,
+            )
+            gis_report_txt = build_real_satellite_gis_report(
+                bm=bm,
+                real_items=real_items,
+                diagnostics=diagnostics,
+                start_str=str(start_date),
+                end_str=str(end_date),
+                site_layout=site_layout,
+            )
+            ai_report_txt = generate_real_satellite_ai_report(
+                api_key=final_gemini_key,
+                bm=bm,
+                start_str=str(start_date),
+                end_str=str(end_date),
+                scenes_limit=scenes_per_sat,
+                extra_notes=extra_notes,
+                gis_report_context=gis_report_txt,
+                layer_items_context=real_items,
+                field_photos_context=field_photos_list,
+                site_layout=site_layout,
+            )
+            pdf_report_bytes = build_official_pdf_report(
+                bm=bm,
+                ai_report_md=ai_report_txt,
+                gis_report_md=gis_report_txt,
+                layer_items=real_items,
+                site_layout=site_layout,
+                field_photos=field_photos_list,
+            )
+            st.session_state.real_sat_results[result_cache_key] = {
+                "block": bm,
+                "real_items": real_items,
+                "diagnostics": diagnostics,
+                "gis_report": gis_report_txt,
+                "ai_report": ai_report_txt,
+                "pdf_bytes": pdf_report_bytes,
+                "field_photos": field_photos_list,
+                "site_layout": site_layout,
+            }
+        st.success("تم إنهاء التحليل بنجاح! يمكنك استعراضه وتحميله من تبويب **التقرير النهائي (PDF + KML)**.")
+
+with tab_report:
+    active_res = st.session_state.real_sat_results.get(result_cache_key)
+
+    current_layout = (
+        active_res.get("site_layout")
+        if active_res and active_res.get("site_layout")
+        else current_layout_preview
+    )
+    kmz_full_bytes = build_kmz_bytes([bm], site_layout=current_layout)
+    kml_full_bytes = extract_raw_kml_bytes(kmz_full_bytes)
+
+    if active_res:
+        r_items = active_res["real_items"]
+        diags = active_res["diagnostics"]
+
+        html_bytes = build_printable_arabic_html_report(
+            block_titles=selected_block_name,
+            ai_report_md=active_res["ai_report"],
+            gis_report_md=active_res["gis_report"],
+            layer_items=r_items,
+            field_photos=active_res.get("field_photos"),
+        )
+        pdf_bytes = active_res.get("pdf_bytes")
+
+        dl1, dl2, dl3 = st.columns(3)
+        with dl1:
+            if pdf_bytes:
+                st.download_button(
+                    label="📕 تحميل التقرير المختصر (PDF)",
+                    data=pdf_bytes,
+                    file_name=f"Abbar_Al_Jibal_{selected_block_name}_Geological_Report_{REPORT_DATE_STR}.pdf",
+                    mime="application/pdf",
+                    use_container_width=True,
+                )
+            else:
+                st.download_button(
+                    label="📄 تحميل التقرير للطباعة PDF (HTML)",
+                    data=html_bytes,
+                    file_name=f"Abbar_Al_Jibal_{selected_block_name}_Geological_Report_{REPORT_DATE_STR}.html",
+                    mime="text/html",
+                    use_container_width=True,
+                )
+        with dl2:
+            st.download_button(
+                label="🌍 تحميل ملف الخريطة والطبقات (.KML)",
+                data=kml_full_bytes,
+                file_name=f"Abbar_Al_Jibal_{selected_block_name}_Quartz_Drills_Access_{REPORT_DATE_STR}.kml",
+                mime="application/vnd.google-earth.kml+xml",
+                use_container_width=True,
+            )
+        with dl3:
+            st.download_button(
+                label="📦 تحميل حزمة مضغوطة (.KMZ)",
+                data=kmz_full_bytes,
+                file_name=f"Abbar_Al_Jibal_{selected_block_name}_Full_Site_{REPORT_DATE_STR}.kmz",
+                mime="application/vnd.google-earth.kmz",
+                use_container_width=True,
+            )
+
+        st.divider()
+
+        # 1 & 2: تحليل الصور + تقرير الـ GIS
+        st.markdown(active_res["gis_report"])
+
+        if r_items:
+            st.markdown("### 🛰️ الصور الفضائية الحية")
+            img_cols = st.columns(2)
+            for idx_i, it in enumerate(r_items):
+                with img_cols[idx_i % 2]:
+                    st.markdown(f"**{it['ar_name']}**")
+                    st.caption(f"{it['sat']} • {it['avg_val']} — {it['gis_note']}")
+                    st.image(it["png"], use_container_width=True)
+
+        if active_res.get("field_photos"):
+            st.markdown("### 📸 صور الموقع الميدانية")
+            p_cols = st.columns(2)
+            for idx_p, fp in enumerate(active_res["field_photos"]):
+                with p_cols[idx_p % 2]:
+                    st.markdown(f"**{fp['name']}**")
+                    st.image(fp["png"], use_container_width=True)
+
+        if not r_items and diags:
+            for d in diags:
+                st.caption(f"• {d}")
+
+        st.divider()
+
+        # 3: الخلاصة المختصرة والاحترافية من Gemini في الآخر
+        st.markdown("### ✨ الخلاصة الجيولوجية المختصرة (Gemini)")
+        st.markdown(active_res["ai_report"])
+    else:
+        st.info("لم يتم تشغيل التحليل لهذا البلوك بعد. انتقل إلى تبويب **2. التحليل** واضغط زر التشغيل، أو حمّل ملف الـ KML مباشرة:")
+        k1, k2 = st.columns(2)
+        with k1:
+            st.download_button(
+                label="🌍 تحميل ملف الخريطة والطبقات (.KML)",
+                data=kml_full_bytes,
+                file_name=f"Abbar_Al_Jibal_{selected_block_name}_Quartz_Drills_Access_{REPORT_DATE_STR}.kml",
+                mime="application/vnd.google-earth.kml+xml",
+                use_container_width=True,
+            )
+        with k2:
+            st.download_button(
+                label="📦 تحميل حزمة مضغوطة (.KMZ)",
+                data=kmz_full_bytes,
+                file_name=f"Abbar_Al_Jibal_{selected_block_name}_Full_Site_{REPORT_DATE_STR}.kmz",
+                mime="application/vnd.google-earth.kmz",
+                use_container_width=True,
+            )
