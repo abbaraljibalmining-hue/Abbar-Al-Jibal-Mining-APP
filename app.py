@@ -1052,3 +1052,64 @@ with tab_compare:
                 "نسبة الكوارتز (%)": f"{r['quartz_index_pct']}%",
                 "أكاسيد الحديد (%)": f"{r['iron_oxide_pct']}%",
                 "التحول OH (%)": f"{r['clay_oh_pct']}%",
+                "البنى الخطية/القص (%)": f"{r['shear_lineament_pct']}%",
+            }
+            for r in st.session_state["last_comparison_rows"]
+        ])
+        st.dataframe(cmp_df, use_container_width=True, hide_index=True)
+
+    if "last_comparison_report" in st.session_state:
+        st.markdown("### تقرير المقارنة والترتيب")
+        st.markdown(st.session_state["last_comparison_report"])
+
+with tab_map:
+    plan = st.session_state.get(f"plan_{active_block['code']}")
+    if HAS_FOLIUM:
+        m = folium.Map(
+            location=[active_block["centroid_lat"], active_block["centroid_lon"]],
+            zoom_start=11,
+            tiles="Esri.WorldImagery",
+        )
+        poly_coords = [[v["lat"], v["lon"]] for v in active_block["vertices"]]
+        folium.Polygon(
+            locations=poly_coords,
+            color="#d4af37",
+            weight=3,
+            fill=True,
+            fill_color="#d4af37",
+            fill_opacity=0.20,
+            popup=f"حدود البلوك {active_block['code']} ({active_block['area_km2']} كم²)",
+        ).add_to(m)
+
+        if plan:
+            for vein in plan.get("veins", []):
+                v_coords = [[c["lat"], c["lon"]] for c in vein["coordinates"]]
+                folium.PolyLine(
+                    locations=v_coords,
+                    color="#ff9900",
+                    weight=4,
+                    popup=f"{vein['name']} | {vein['strike']} | {vein['gis_evidence']}",
+                    tooltip=vein["name"],
+                ).add_to(m)
+
+            for dp in plan.get("drill_points", []):
+                folium.Marker(
+                    location=[dp["lat"], dp["lon"]],
+                    icon=folium.Icon(color="red", icon="info-sign"),
+                    popup=f"{dp['hole_id']} ({dp['priority']}) - العمق: {dp['target_depth_m']} | {dp['geological_rationale']}",
+                    tooltip=f"{dp['hole_id']} - {dp['priority']}",
+                ).add_to(m)
+
+        st_folium(m, width=None, height=480, use_container_width=True)
+    else:
+        st.info("مكتبة folium غير متاحة حالياً.")
+
+    st.subheader("إحداثيات رؤوس البلوك (WGS84 وUTM 36N)")
+    rows = []
+    for idx, v in enumerate(active_block["vertices"], start=1):
+        row = {"الرأس": f"V{idx}", "Lat (°N)": v["lat"], "Lon (°E)": v["lon"]}
+        if idx - 1 < len(active_block.get("utm_36n", [])):
+            row["UTM Easting (m)"] = active_block["utm_36n"][idx - 1][0]
+            row["UTM Northing (m)"] = active_block["utm_36n"][idx - 1][1]
+        rows.append(row)
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
