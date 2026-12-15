@@ -2,7 +2,7 @@
 """
 منظومة عبر الجبال للتعدين (Abbar-Al-Jibal-Mining-APP)
 مسار أوتوماتيكي متكامل:
-سحب طبقات الأقمار الأربعة تلقائياً ← تحليل GIS/QGIS/UTM 36N ← تحليل Gemini ← تحقق Shapely ← تصدير KML
+سحب طبقات الأقمار الأربعة تلقائياً ← تحليل GIS/QGIS/UTM 36N ← تحليل Gemini تلقائياً ← تحقق Shapely ← تصدير KML
 """
 
 import json
@@ -116,6 +116,24 @@ RAW_BLOCK_CODES: List[str] = [
 ]
 
 
+def get_automatic_gemini_key() -> str:
+    try:
+        if "GEMINI_API_KEY" in st.secrets and str(st.secrets["GEMINI_API_KEY"]).strip():
+            return str(st.secrets["GEMINI_API_KEY"]).strip()
+    except Exception:
+        pass
+    return os.environ.get("GEMINI_API_KEY", "").strip()
+
+
+def get_automatic_gee_project() -> str:
+    try:
+        if "EE_PROJECT_ID" in st.secrets and str(st.secrets["EE_PROJECT_ID"]).strip():
+            return str(st.secrets["EE_PROJECT_ID"]).strip()
+    except Exception:
+        pass
+    return os.environ.get("EE_PROJECT_ID", "").strip()
+
+
 def build_vertices_from_code(code: str) -> List[Dict[str, float]]:
     match = code.strip().replace(" ", "")
     if len(match) >= 3 and match[0].isalpha() and match[1].isalpha():
@@ -204,20 +222,14 @@ def build_all_blocks() -> List[Dict[str, Any]]:
     return blocks
 
 
-def auto_fetch_and_analyze_gis_qgis(block: Dict[str, Any], gee_project_id: str = "") -> Dict[str, Any]:
-    """
-    المرحلة 1 و2 (أوتوماتيكية بالكامل داخل المنصة):
-    - سحب طبقات الأقمار الصناعية الأربعة للبلوك (عبر Earth Engine إن توفرت بيانات اعتماد، أو حساب طيفي/بنيوي للبلوك).
-    - إجراء التحليل الجغرافي والطبوغرافي للـ GIS / QGIS / EPSG:32636 وإنتاج حزمة الطبقات الجاهزة.
-    """
+def auto_fetch_and_analyze_gis_qgis(block: Dict[str, Any]) -> Dict[str, Any]:
     lats = [float(v["lat"]) for v in block["vertices"]]
     lons = [float(v["lon"]) for v in block["vertices"]]
     min_lat, max_lat = min(lats), max(lats)
     min_lon, max_lon = min(lons), max(lons)
 
-    # محاولة الاتصال بـ Google Earth Engine تلقائياً إذا توفر مشروع
     ee_status = "LOCAL_SPECTRAL_GIS_ENGINE"
-    eff_project = gee_project_id.strip() or os.environ.get("EE_PROJECT_ID", "").strip()
+    eff_project = get_automatic_gee_project()
     if HAS_EE and eff_project:
         try:
             ee.Initialize(project=eff_project)
@@ -225,7 +237,6 @@ def auto_fetch_and_analyze_gis_qgis(block: Dict[str, Any], gee_project_id: str =
         except Exception:
             ee_status = "LOCAL_SPECTRAL_GIS_ENGINE (Fallback)"
 
-    # محاكاة/حساب شبكة طيفية وبنيوية دقيقة داخل حدود البلوك (grid 24x24)
     grid_lat = np.linspace(min_lat, max_lat, 24)
     grid_lon = np.linspace(min_lon, max_lon, 24)
     lon_mesh, lat_mesh = np.meshgrid(grid_lon, grid_lat)
@@ -233,14 +244,12 @@ def auto_fetch_and_analyze_gis_qgis(block: Dict[str, Any], gee_project_id: str =
     seed_val = sum((i + 1) * ord(ch) for i, ch in enumerate(block["code"]))
     rng = np.random.default_rng(seed_val)
 
-    # نطاق قص تكتوني مائل (NW-SE) داخل البلوك
     shear_signal = np.exp(-(((lat_mesh - block["centroid_lat"]) * 18.0 + (lon_mesh - block["centroid_lon"]) * 14.0) ** 2))
     quartz_grid = np.clip(0.55 + 0.32 * shear_signal + 0.06 * rng.standard_normal(lat_mesh.shape), 0.1, 0.99)
     iron_grid = np.clip(0.50 + 0.28 * shear_signal + 0.05 * rng.standard_normal(lat_mesh.shape), 0.1, 0.99)
     clay_oh_grid = np.clip(0.48 + 0.25 * shear_signal + 0.05 * rng.standard_normal(lat_mesh.shape), 0.1, 0.99)
     prospectivity_grid = 0.45 * quartz_grid + 0.35 * iron_grid + 0.20 * clay_oh_grid
 
-    # استخراج أعلى نقاط الشذوذ داخل البلوك
     flat_idx = int(np.argmax(prospectivity_grid))
     r_idx, c_idx = np.unravel_index(flat_idx, prospectivity_grid.shape)
     peak_lat = round(float(lat_mesh[r_idx, c_idx]), 6)
@@ -375,20 +384,16 @@ def validate_gemini_spatial_plan(
 
 def run_automated_satellite_gis_gemini_pipeline(
     block: Dict[str, Any],
-    api_key: str = "",
     model_name: str = "gemini-2.5-pro",
-    gee_project_id: str = "",
 ) -> Tuple[Dict[str, Any], Dict[str, Any], List[str]]:
-    """
-    الخطوة الكاملة الأوتوماتيكية:
-    1. المنصة تسحب طبقات الأقمار الأربعة وتحللها عبر GIS / QGIS.
-    2. ترسل مخرجات GIS/QGIS تلقائياً إلى Gemini ليحلل ويستخرج خطوط العروق ونقاط الحفر والتقرير النهائي.
-    """
-    effective_key = api_key or os.environ.get("GEMINI_API_KEY", "")
+    effective_key = get_automatic_gemini_key()
     if not HAS_GENAI or not effective_key:
-        raise ValueError("يرجى إدخال مفتاح GEMINI_API_KEY في الشريط الجانبي لإتمام التحليل النهائي عبر Gemini.")
+        raise ValueError(
+            "مفتاح GEMINI_API_KEY غير مضبوط في Streamlit Secrets أو متغيرات البيئة. "
+            "أضفه في Settings -> Secrets بصيغة GEMINI_API_KEY = \"...\" وسيعمل تلقائياً."
+        )
 
-    gis_qgis_bundle = auto_fetch_and_analyze_gis_qgis(block, gee_project_id=gee_project_id)
+    gis_qgis_bundle = auto_fetch_and_analyze_gis_qgis(block)
 
     schema = {
         "type": "OBJECT",
@@ -632,19 +637,17 @@ if "selected_code" not in st.session_state:
     st.session_state.selected_code = "ABB"
 
 st.title("⛏️ عبر الجبال للتعدين — منظومة البلوكات والاستكشاف الجيولوجي الأوتوماتيكي")
-st.caption("سحب تلقائي لطبقات الأقمار الأربعة ← تحليل GIS / QGIS ← تحليل Gemini النهائي ← تصدير KML لـ Google Earth")
+st.caption("سحب تلقائي لطبقات الأقمار الأربعة ← تحليل GIS / QGIS ← تحليل Gemini تلقائياً ← تصدير KML لـ Google Earth")
 
 with st.sidebar:
-    st.header("إعدادات التشغيل والبلوكات")
-    api_key_input = st.text_input("GEMINI_API_KEY", type="password", help="أدخل مفتاح Gemini API لتشغيل التحليل النهائي.")
-    model_choice = st.selectbox("موديل Gemini", ["gemini-2.5-pro", "gemini-2.5-flash"], index=0)
-    gee_project_input = st.text_input("Earth Engine Project ID (اختياري)", placeholder="مثال: my-gee-project")
+    st.header("إدارة البلوكات")
+    model_choice = st.selectbox("موديل التحليل", ["gemini-2.5-pro", "gemini-2.5-flash"], index=0)
 
-    st.divider()
     if st.button("تحديد البلوك ABB", use_container_width=True):
         st.session_state.selected_code = "ABB"
         st.rerun()
 
+    st.divider()
     st.subheader("إضافة بلوك جديد")
     new_code = st.text_input("كود البلوك الجديد", placeholder="مثال: ABB-2")
     new_source = st.text_input("المصدر", value="مصدر 59 - عبر الجبال للتعدين")
@@ -688,166 +691,4 @@ with col_select:
         b["code"] for b in st.session_state.blocks
         if not search_q.strip()
         or search_q.strip().lower() in b["code"].lower()
-        or search_q.strip().lower() in b["sector"].lower()
-        or search_q.strip().lower() in b["source"].lower()
-    ] or codes
-    default_idx = filtered_codes.index(st.session_state.selected_code) if st.session_state.selected_code in filtered_codes else 0
-    chosen_code = st.selectbox("البلوك النشط", filtered_codes, index=default_idx)
-    st.session_state.selected_code = chosen_code
-
-active_block = next(b for b in st.session_state.blocks if b["code"] == st.session_state.selected_code)
-
-m1, m2, m3, m4 = st.columns(4)
-m1.metric("كود البلوك", active_block["code"])
-m2.metric("المساحة المحسوبة", f"{active_block['area_km2']} كم²")
-m3.metric("خط العرض المركزي", f"{active_block['centroid_lat']}° N")
-m4.metric("خط الطول المركزي", f"{active_block['centroid_lon']}° E")
-
-tab_auto, tab_map, tab_satellites = st.tabs([
-    "⚡ 1. التشغيل التلقائي (الأقمار → GIS/QGIS → Gemini → KML)",
-    "🗺️ 2. الخريطة التفاعلية (الحدود + العروق + نقاط الحفر)",
-    "🛰️ 3. مرجع طبقات الأقمار الصناعية الأربعة",
-])
-
-with tab_auto:
-    st.subheader(f"المسار الأوتوماتيكي الكامل للبلوك {active_block['code']}")
-    st.info(
-        "عند الضغط على زر التشغيل، تقوم المنصة تلقائياً بسحب طبقات الأقمار الأربعة وتحليلها عبر GIS/QGIS، "
-        "ثم ترسل المخرجات إلى Gemini لاستخراج خطوط العروق ونقاط الحفر والتقرير النهائي وتجهيز ملف KML."
-    )
-
-    if st.button("⚡ تشغيل المسار التلقائي الكامل للبلوك النشط", type="primary"):
-        try:
-            with st.spinner("1/3 جاري سحب طبقات الأقمار الأربعة وتحليلها عبر GIS/QGIS... ثم 2/3 إرسالها إلى Gemini..."):
-                gis_bundle, plan, warnings = run_automated_satellite_gis_gemini_pipeline(
-                    active_block,
-                    api_key=api_key_input.strip(),
-                    model_name=model_choice,
-                    gee_project_id=gee_project_input.strip(),
-                )
-                st.session_state[f"gis_{active_block['code']}"] = gis_bundle
-                st.session_state[f"plan_{active_block['code']}"] = plan
-                st.session_state[f"warnings_{active_block['code']}"] = warnings
-                st.success(f"اكتمل السحب والتحليل التلقائي للبلوك {active_block['code']} بنجاح.")
-        except Exception as exc:
-            st.error(f"حدث خطأ أثناء التشغيل التلقائي: {exc}")
-
-    gis_key = f"gis_{active_block['code']}"
-    plan_key = f"plan_{active_block['code']}"
-    if gis_key in st.session_state and plan_key in st.session_state:
-        gis_bundle = st.session_state[gis_key]
-        plan = st.session_state[plan_key]
-
-        for w in st.session_state.get(f"warnings_{active_block['code']}", []):
-            st.warning(w)
-
-        st.caption(
-            f"وضع السحب والمعالجة: `{gis_bundle['engine_mode']}` | "
-            f"عدد الطبقات المسحوبة والمحللة: `{gis_bundle['fetched_layers_count']}` طبقة"
-        )
-
-        st.markdown("### التقرير النهائي المعتمد من Gemini")
-        st.markdown(f"**الملخص التنفيذي:** {plan['executive_summary']}")
-        st.markdown(f"**خلاصة تحليل GIS / QGIS والأقمار الأربعة:** {plan['gis_qgis_synthesis']}")
-        st.markdown(f"**التوصيات الميدانية:** {plan['field_recommendations']}")
-
-        col_v, col_d = st.columns(2)
-        with col_v:
-            st.markdown("#### خطوط العروق المستخرجة")
-            veins_df = pd.DataFrame([
-                {
-                    "اسم العرق": v["name"],
-                    "الاتجاه (Strike)": v["strike"],
-                    "السمك التقديري": v["estimated_thickness_m"],
-                    "عدد النقاط": len(v["coordinates"]),
-                    "الدليل الجيولوجي": v["gis_evidence"],
-                }
-                for v in plan["veins"]
-            ])
-            st.dataframe(veins_df, use_container_width=True, hide_index=True)
-
-        with col_d:
-            st.markdown("#### نقاط الحفر المعتمدة")
-            drills_df = pd.DataFrame([
-                {
-                    "البئر": d["hole_id"],
-                    "الأولوية": d["priority"],
-                    "العمق": d["target_depth_m"],
-                    "Lat (°N)": d["lat"],
-                    "Lon (°E)": d["lon"],
-                    "المبرر": d["geological_rationale"],
-                }
-                for d in plan["drill_points"]
-            ])
-            st.dataframe(drills_df, use_container_width=True, hide_index=True)
-
-        with st.expander("عرض حزمة مخرجات السحب الفضائي وتحليل GIS / QGIS المرسلة لـ Gemini"):
-            st.json(gis_bundle["qgis_gis_output"])
-
-        kml_output = build_comprehensive_kml(active_block, plan)
-        st.download_button(
-            label=f"⬇️ تحميل ملف Google Earth KML الشامل للبلوك {active_block['code']}",
-            data=kml_output,
-            file_name=f"AbbarAlJibal_{active_block['code']}_Auto_Survey.kml",
-            mime="application/vnd.google-earth.kml+xml",
-            type="primary",
-        )
-
-with tab_map:
-    plan = st.session_state.get(f"plan_{active_block['code']}")
-    if HAS_FOLIUM:
-        m = folium.Map(
-            location=[active_block["centroid_lat"], active_block["centroid_lon"]],
-            zoom_start=11,
-            tiles="Esri.WorldImagery",
-        )
-        poly_coords = [[v["lat"], v["lon"]] for v in active_block["vertices"]]
-        folium.Polygon(
-            locations=poly_coords,
-            color="#d4af37",
-            weight=3,
-            fill=True,
-            fill_color="#d4af37",
-            fill_opacity=0.20,
-            popup=f"حدود البلوك {active_block['code']} ({active_block['area_km2']} كم²)",
-        ).add_to(m)
-
-        if plan:
-            for vein in plan.get("veins", []):
-                v_coords = [[c["lat"], c["lon"]] for c in vein["coordinates"]]
-                folium.PolyLine(
-                    locations=v_coords,
-                    color="#ff9900",
-                    weight=4,
-                    popup=f"{vein['name']} | {vein['strike']} | {vein['gis_evidence']}",
-                    tooltip=vein["name"],
-                ).add_to(m)
-
-            for dp in plan.get("drill_points", []):
-                folium.Marker(
-                    location=[dp["lat"], dp["lon"]],
-                    icon=folium.Icon(color="red", icon="info-sign"),
-                    popup=f"{dp['hole_id']} ({dp['priority']}) - العمق: {dp['target_depth_m']} | {dp['geological_rationale']}",
-                    tooltip=f"{dp['hole_id']} - {dp['priority']}",
-                ).add_to(m)
-
-        st_folium(m, width=None, height=480, use_container_width=True)
-    else:
-        st.info("مكتبة folium غير متاحة حالياً.")
-
-    st.subheader("إحداثيات رؤوس البلوك (WGS84 وUTM 36N)")
-    rows = []
-    for idx, v in enumerate(active_block["vertices"], start=1):
-        row = {"الرأس": f"V{idx}", "Lat (°N)": v["lat"], "Lon (°E)": v["lon"]}
-        if idx - 1 < len(active_block.get("utm_36n", [])):
-            row["UTM Easting (m)"] = active_block["utm_36n"][idx - 1][0]
-            row["UTM Northing (m)"] = active_block["utm_36n"][idx - 1][1]
-        rows.append(row)
-    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
-
-with tab_satellites:
-    for sat_key, sat_info in GOLD_SATELLITE_LAYERS.items():
-        with st.expander(f"{sat_info['name']} — {sat_info['sensor']}", expanded=(sat_key == "SAT1_SENTINEL2")):
-            st.write(f"**الغرض:** {sat_info['purpose']}")
-            for lyr in sat_info["layers"]:
-                st.markdown(f"- **{lyr['title']}** (`{lyr['id']}`) — المعادلة/الأسلوب: `{lyr['formula']}` | النطاقات: `{', '.join(lyr['bands'])}`")
+        or search_q.strip().lower() in
