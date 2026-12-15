@@ -81,12 +81,19 @@ except Exception:
 
 
 GEMINI_MODEL_NAME = "gemini-3.5-flash-lite"
-REPORT_DATE_STR = "2026-12-14"
+REPORT_DATE_STR = "2026-12-15"
 CRS_WGS84 = "EPSG:4326"
 CRS_UTM_36N = "EPSG:32636"
 
+# ==============================================================================
+# قائمة الـ 270 بلوك المدمجة:
+# أضف هنا كل بلوك بالصيغة: ("اسم البلوك كما هو", [(lon1, lat1), (lon2, lat2), ...])
+# ==============================================================================
+EMBEDDED_270_BLOCKS: list[tuple[str, list[tuple[float, float]]]] = []
+
+
 st.set_page_config(
-    page_title="عبر الجبال للتعدين | استوديو الاستكشاف والـ GIS",
+    page_title="عبر الجبال للتعدين | استكشاف الذهب والـ GIS",
     page_icon="⛏️",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -98,23 +105,20 @@ CUSTOM_CSS = """
 
     html, body, [class*="css"] {
         font-family: 'Cairo', sans-serif;
-        direction: rtl;
     }
 
     .main .block-container {
-        padding-top: 1.2rem;
-        padding-bottom: 3rem;
-        max-width: 1400px;
+        padding-top: 1.15rem;
+        padding-bottom: 2.5rem;
+        max-width: 1380px;
     }
 
-    /* ترويسة احترافية هادئة */
     .studio-header {
-        background: linear-gradient(120deg, #0f172a 0%, #1e293b 65%, #2b2310 100%);
-        border: 1px solid rgba(234, 179, 8, 0.28);
-        border-radius: 18px;
-        padding: 1.4rem 1.75rem;
-        margin-bottom: 1.25rem;
-        box-shadow: 0 10px 30px rgba(2, 6, 23, 0.18);
+        background: linear-gradient(125deg, #111827 0%, #1f2937 65%, #2e240e 100%);
+        border: 1px solid rgba(234, 179, 8, 0.35);
+        border-radius: 16px;
+        padding: 1.25rem 1.5rem;
+        margin-bottom: 1rem;
     }
     .studio-badge {
         display: inline-block;
@@ -123,70 +127,42 @@ CUSTOM_CSS = """
         border: 1px solid rgba(234, 179, 8, 0.35);
         font-size: 0.78rem;
         font-weight: 700;
-        padding: 0.2rem 0.75rem;
+        padding: 0.2rem 0.7rem;
         border-radius: 999px;
-        margin-bottom: 0.55rem;
+        margin-bottom: 0.45rem;
     }
     .studio-title {
-        font-size: 1.65rem;
+        font-size: 1.45rem;
         font-weight: 800;
         color: #f8fafc;
-        margin: 0 0 0.35rem 0;
+        margin: 0 0 0.3rem 0;
+        line-height: 1.35;
     }
     .studio-title span {
         color: #facc15;
     }
     .studio-subtitle {
-        font-size: 0.95rem;
+        font-size: 0.92rem;
         color: #cbd5e1;
         margin: 0;
-        line-height: 1.65;
+        line-height: 1.6;
     }
 
-    /* بطاقات الأقسام */
-    .ui-card {
-        background: rgba(15, 23, 42, 0.03);
-        border: 1px solid rgba(148, 163, 184, 0.22);
-        border-radius: 16px;
-        padding: 1.15rem 1.3rem;
-        margin-bottom: 1rem;
-    }
-    .ui-card-title {
-        font-size: 1.05rem;
-        font-weight: 800;
-        margin: 0 0 0.75rem 0;
-        display: flex;
-        align-items: center;
-        gap: 0.45rem;
-    }
-
-    /* تحسين شكل المقاييس */
     div[data-testid="stMetric"] {
         background: rgba(15, 23, 42, 0.04);
-        border: 1px solid rgba(148, 163, 184, 0.24);
-        border-radius: 14px;
-        padding: 0.8rem 1rem;
-        transition: transform 0.15s ease, border-color 0.15s ease;
-    }
-    div[data-testid="stMetric"]:hover {
-        transform: translateY(-2px);
-        border-color: rgba(234, 179, 8, 0.55);
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        border-radius: 12px;
+        padding: 0.7rem 0.85rem;
     }
 
-    /* تحسين التبويبات */
     button[data-baseweb="tab"] {
         font-weight: 700 !important;
-        font-size: 0.96rem !important;
-        padding: 0.65rem 1.15rem !important;
-        border-radius: 10px 10px 0 0 !important;
+        font-size: 0.94rem !important;
     }
 
-    /* زر رئيسي أنيق */
     .stButton > button[kind="primary"] {
-        border-radius: 12px !important;
-        font-weight: 800 !important;
-        padding: 0.7rem 1.25rem !important;
-        font-size: 1rem !important;
+        border-radius: 10px !important;
+        font-weight: 700 !important;
     }
 </style>
 """
@@ -275,7 +251,7 @@ def check_authentication() -> bool:
         """
         <div class="studio-header">
             <div class="studio-badge">بوابة دخول آمنة</div>
-            <p class="studio-title">⛏️ شركة عبر الجبال للتعدين — <span>استوديو الاستكشاف</span></p>
+            <p class="studio-title">⛏️ شركة عبر الجبال للتعدين — <span>استكشاف الذهب والـ GIS</span></p>
             <p class="studio-subtitle">منصة استكشاف الذهب وتحليل البلوكات والصور الفضائية الحية</p>
         </div>
         """,
@@ -382,32 +358,6 @@ def compute_geometry_metrics(name: str, geom) -> dict:
     }
 
 
-def make_default_sample_blocks() -> list[dict]:
-    samples = [
-        (
-            "بلوك_الصحراء_الشرقية_01",
-            Polygon([
-                (33.42, 24.78),
-                (33.54, 24.78),
-                (33.56, 24.87),
-                (33.44, 24.88),
-                (33.42, 24.78),
-            ]),
-        ),
-        (
-            "بلوك_وادي_العلاقي_02",
-            Polygon([
-                (33.18, 22.85),
-                (33.29, 22.85),
-                (33.31, 22.94),
-                (33.20, 22.95),
-                (33.18, 22.85),
-            ]),
-        ),
-    ]
-    return [compute_geometry_metrics(n, g) for n, g in samples]
-
-
 def _unique_block_name(base_name: str, seen_names: set[str]) -> str:
     clean_base = (base_name or "بلوك").strip()
     if clean_base not in seen_names:
@@ -419,6 +369,20 @@ def _unique_block_name(base_name: str, seen_names: set[str]) -> str:
     unique_name = f"{clean_base}_{idx}"
     seen_names.add(unique_name)
     return unique_name
+
+
+@st.cache_data(show_spinner=False)
+def load_embedded_270_blocks() -> list[dict]:
+    blocks = []
+    seen_names: set[str] = set()
+    for raw_name, coords in EMBEDDED_270_BLOCKS:
+        if not coords or len(coords) < 3:
+            continue
+        poly = normalize_geometry(Polygon(coords))
+        if poly is not None:
+            unique_name = _unique_block_name(raw_name, seen_names)
+            blocks.append(compute_geometry_metrics(unique_name, poly))
+    return blocks
 
 
 def parse_kml_text_to_blocks(kml_text: str, prefix: str = "بلوك", seen_names: set[str] | None = None) -> list[dict]:
@@ -1691,15 +1655,15 @@ def generate_real_satellite_ai_report(
 
 
 # ==========================================
-# الشريط الجانبي (منظم ومريح)
+# الشريط الجانبي
 # ==========================================
 with st.sidebar:
-    st.markdown("## ⛏️ عبر الجبال للتعدين")
+    st.markdown("### ⛏️ عبر الجبال للتعدين")
     st.caption("لوحة التحكم والبيانات")
 
-    with st.expander("1. ملفات البلوكات (KML / KMZ / PDF)", expanded=True):
+    with st.expander("1. ملفات بلوكات إضافية (KML / KMZ / PDF)", expanded=False):
         uploaded_block_files = st.file_uploader(
-            "ارفع ملفات البلوكات",
+            "ارفع ملفات بلوكات إضافية عند الحاجة",
             type=["kml", "kmz", "pdf"],
             accept_multiple_files=True,
             label_visibility="collapsed",
@@ -1724,7 +1688,7 @@ with st.sidebar:
             st.caption(f"تم تجهيز {len(field_photos_list)} صورة.")
 
     with st.expander("3. إعدادات القمر الصناعي", expanded=True):
-        default_end = date(2026, 12, 14)
+        default_end = date(2026, 12, 15)
         default_start = default_end - timedelta(days=180)
         start_date = st.date_input("من تاريخ", value=default_start)
         end_date = st.date_input("إلى تاريخ", value=default_end)
@@ -1748,38 +1712,43 @@ with st.sidebar:
 
 
 # ==========================================
-# المحتوى الرئيسي (تصميم حديث ومرتب بتبويبات)
+# المحتوى الرئيسي
 # ==========================================
 st.markdown(
     """
     <div class="studio-header">
-        <div class="studio-badge">مسح جيولوجي • استشعار عن بُعد • KML & PDF</div>
-        <p class="studio-title">🛰️ منصة <span>عبر الجبال للتعدين</span> للاستكشاف والـ GIS</p>
+        <div class="studio-badge">عبر الجبال للتعدين • استشعار عن بُعد • KML & PDF</div>
+        <p class="studio-title">🛰️ منصة <span>عبر الجبال للتعدين</span> للبلوكات والـ GIS</p>
         <p class="studio-subtitle">
-            واجهة سلسة لعرض حدود البلوكات باللون الأسود على الخريطة الفضائية، وتنفيذ التحليل بالترتيب
-            (<strong>تحليل الصور ← تقرير الـ GIS ← خلاصة Gemini</strong>) مع تصدير ملف <strong>KML</strong> وملف <strong>PDF</strong> مختصر ومرئي.
+            اختيار البلوكات مباشرة بأسمائها من القائمة، وعرض الحدود باللون الأسود على القمر الصناعي، وتنفيذ التحليل
+            (<strong>تحليل الصور ← تقرير الـ GIS ← خلاصة Gemini</strong>) مع تصدير <strong>KML</strong> و<strong>PDF</strong>.
         </p>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-parsed_blocks = extract_blocks_from_uploaded_files(uploaded_block_files)
-if parsed_blocks:
-    blocks_list = parsed_blocks
-    st.toast(f"تم تحميل {len(blocks_list)} بلوك بنجاح", icon="✅")
-else:
-    blocks_list = make_default_sample_blocks()
-    st.caption("يتم عرض بلوكات استرشادية لحين رفع ملف البلوكات (KML / KMZ / PDF) من القائمة الجانبية.")
+embedded_blocks = load_embedded_270_blocks()
+uploaded_blocks = extract_blocks_from_uploaded_files(uploaded_block_files)
+
+blocks_list: list[dict] = []
+seen_all_names: set[str] = set()
+for blk in embedded_blocks + uploaded_blocks:
+    b_copy = dict(blk)
+    b_copy["name"] = _unique_block_name(b_copy["name"], seen_all_names)
+    blocks_list.append(b_copy)
+
+if not blocks_list:
+    st.warning("قائمة الـ 270 بلوك (`EMBEDDED_270_BLOCKS`) لم تُملأ ببيانات الإحداثيات بعد. أضف البلوكات داخل `EMBEDDED_270_BLOCKS` في أعلى الكود أو ارفع ملف KML/KMZ من الشريط الجانبي.")
+    st.stop()
 
 all_metrics_map = {b["name"]: b for b in blocks_list}
 block_names = list(all_metrics_map.keys())
 
-# شريط اختيار البلوك السريع + بياناته
-top_sel_col, top_act_col = st.columns([2.4, 1.1])
+top_sel_col, top_act_col = st.columns([2.2, 1.0])
 with top_sel_col:
     selected_block_name = st.selectbox(
-        f"🎯 اختر البلوك النشط ({len(block_names)} بلوك متاح):",
+        f"🎯 اختر البلوك ({len(block_names)} بلوك متاح):",
         options=block_names,
         key="selected_block_dropdown",
     )
@@ -1792,9 +1761,8 @@ kml_preview_bytes = extract_raw_kml_bytes(kmz_preview_bytes)
 
 with top_act_col:
     st.write("")
-    st.write("")
     st.download_button(
-        label="🌍 تحميل سريع لملف (.KML)",
+        label="🌍 تحميل ملف (.KML)",
         data=kml_preview_bytes,
         file_name=f"Abbar_Al_Jibal_{selected_block_name}_Full_Site_{REPORT_DATE_STR}.kml",
         mime="application/vnd.google-earth.kml+xml",
@@ -1802,14 +1770,13 @@ with top_act_col:
     )
 
 m1, m2, m3, m4 = st.columns(4)
-m1.metric("البلوك النشط", bm["name"])
+m1.metric("البلوك المحدد", bm["name"])
 m2.metric("المساحة (كم²)", f"{bm['area_sqkm']}")
 m3.metric("المساحة (فدان)", f"{bm['area_feddan']}")
-m4.metric("الإحداثيات المركزية", f"{bm['center_lat']}, {bm['center_lon']}")
+m4.metric("المركز (WGS84)", f"{bm['center_lat']}, {bm['center_lon']}")
 
 st.write("")
 
-# تبويبات واضحة وسلسة
 tab_map, tab_run, tab_report = st.tabs([
     "🗺️ 1. الخريطة والبلوكات",
     "🛰️ 2. التحليل (صور ← GIS ← Gemini)",
@@ -1818,8 +1785,8 @@ tab_map, tab_run, tab_report = st.tabs([
 
 with tab_map:
     m_all = folium.Map(
-        location=[blocks_list[0]["center_lat"], blocks_list[0]["center_lon"]],
-        zoom_start=7,
+        location=[bm["center_lat"], bm["center_lon"]],
+        zoom_start=8,
         tiles=None,
     )
     folium.TileLayer(
@@ -1859,7 +1826,7 @@ with tab_map:
         lons = [pt[1] for pt in all_bounds]
         m_all.fit_bounds([[min(lats), min(lons)], [max(lats), max(lons)]])
 
-    st_folium(m_all, width="100%", height=470, key="map_all_blocks_black")
+    st_folium(m_all, width="100%", height=460, key="map_all_blocks_black")
 
 if "real_sat_results" not in st.session_state:
     st.session_state.real_sat_results = {}
@@ -1941,7 +1908,7 @@ with tab_run:
                 "field_photos": field_photos_list,
                 "site_layout": site_layout,
             }
-        st.success("تم إنهاء التحليل بنجاح! يمكنك استعراضه وتحميله من تبويب **التقرير النهائي (PDF + KML)**.")
+        st.success("تم إنهاء التحليل بنجاح! يمكنك استعراضه وتحميله من تبويب **3. التقرير النهائي (PDF + KML)**.")
 
 with tab_report:
     active_res = st.session_state.real_sat_results.get(result_cache_key)
@@ -2004,7 +1971,6 @@ with tab_report:
 
         st.divider()
 
-        # 1 & 2: تحليل الصور + تقرير الـ GIS
         st.markdown(active_res["gis_report"])
 
         if r_items:
@@ -2030,7 +1996,6 @@ with tab_report:
 
         st.divider()
 
-        # 3: الخلاصة المختصرة والاحترافية من Gemini في الآخر
         st.markdown("### ✨ الخلاصة الجيولوجية المختصرة (Gemini)")
         st.markdown(active_res["ai_report"])
     else:
