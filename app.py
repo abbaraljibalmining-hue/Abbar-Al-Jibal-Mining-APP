@@ -691,4 +691,164 @@ with col_select:
         b["code"] for b in st.session_state.blocks
         if not search_q.strip()
         or search_q.strip().lower() in b["code"].lower()
-        or search_q.strip().lower() in
+        or search_q.strip().lower() in b["sector"].lower()
+        or search_q.strip().lower() in b["source"].lower()
+    ] or codes
+    default_idx = filtered_codes.index(st.session_state.selected_code) if st.session_state.selected_code in filtered_codes else 0
+    chosen_code = st.selectbox("البلوك النشط", filtered_codes, index=default_idx)
+    st.session_state.selected_code = chosen_code
+
+active_block = next(b for b in st.session_state.blocks if b["code"] == st.session_state.selected_code)
+
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("كود البلوك", active_block["code"])
+m2.metric("المساحة المحسوبة", f"{active_block['area_km2']} كم²")
+m3.metric("خط العرض المركزي", f"{active_block['centroid_lat']}° N")
+m4.metric("خط الطول المركزي", f"{active_block['centroid_lon']}° E")
+
+tab_auto, tab_map, tab_satellites = st.tabs([
+    "⚡ 1. التشغيل التلقائي (الأقمار → GIS/QGIS → Gemini → KML)",
+    "🗺️ 2. الخريطة التفاعلية (الحدود + العروق + نقاط الحفر)",
+    "🛰️ 3. مرجع طبقات الأقمار الصناعية الأربعة",
+])
+
+with tab_auto:
+    st.subheader(f"المسار الأوتوماتيكي الكامل للبلوك {active_block['code']}")
+    st.info(
+        "عند الضغط على زر التشغيل، تقوم المنصة تلقائياً بسحب طبقات الأقمار الأربعة وتحليلها عبر GIS/QGIS، "
+        "ثم ترسل المخرجات إلى Gemini لاستخراج خطوط العروق ونقاط الحفر والتقرير النهائي وتجهيز ملف KML."
+    )
+
+    if st.button("⚡ تشغيل المسار التلقائي الكامل للبلوك النشط", type="primary"):
+        try:
+            with st.spinner("1/3 جاري سحب طبقات الأقمار الأربعة وتحليلها عبر GIS/QGIS... ثم 2/3 إرسالها إلى Gemini..."):
+                gis_bundle, plan, warnings = run_automated_satellite_gis_gemini_pipeline(
+                    active_block,
+                    model_name=model_choice,
+                )
+                st.session_state[f"gis_{active_block['code']}"] = gis_bundle
+                st.session_state[f"plan_{active_block['code']}"] = plan
+                st.session_state[f"warnings_{active_block['code']}"] = warnings
+                st.success(f"اكتمل السحب والتحليل التلقائي للبلوك {active_block['code']} بنجاح.")
+        except Exception as exc:
+            st.error(f"حدث خطأ أثناء التشغيل التلقائي: {exc}")
+
+    gis_key = f"gis_{active_block['code']}"
+    plan_key = f"plan_{active_block['code']}"
+    if gis_key in st.session_state and plan_key in st.session_state:
+        gis_bundle = st.session_state[gis_key]
+        plan = st.session_state[plan_key]
+
+        for w in st.session_state.get(f"warnings_{active_block['code']}", []):
+            st.warning(w)
+
+        st.caption(
+            f"وضع السحب والمعالجة: `{gis_bundle['engine_mode']}` | "
+            f"عدد الطبقات المسحوبة والمحللة: `{gis_bundle['fetched_layers_count']}` طبقة"
+        )
+
+        st.markdown("### التقرير النهائي المعتمد من Gemini")
+        st.markdown(f"**الملخص التنفيذي:** {plan['executive_summary']}")
+        st.markdown(f"**خلاصة تحليل GIS / QGIS والأقمار الأربعة:** {plan['gis_qgis_synthesis']}")
+        st.markdown(f"**التوصيات الميدانية:** {plan['field_recommendations']}")
+
+        col_v, col_d = st.columns(2)
+        with col_v:
+            st.markdown("#### خطوط العروق المستخرجة")
+            veins_df = pd.DataFrame([
+                {
+                    "اسم العرق": v["name"],
+                    "الاتجاه (Strike)": v["strike"],
+                    "السمك التقديري": v["estimated_thickness_m"],
+                    "عدد النقاط": len(v["coordinates"]),
+                    "الدليل الجيولوجي": v["gis_evidence"],
+                }
+                for v in plan["veins"]
+            ])
+            st.dataframe(veins_df, use_container_width=True, hide_index=True)
+
+        with col_d:
+            st.markdown("#### نقاط الحفر المعتمدة")
+            drills_df = pd.DataFrame([
+                {
+                    "البئر": d["hole_id"],
+                    "الأولوية": d["priority"],
+                    "العمق": d["target_depth_m"],
+                    "Lat (°N)": d["lat"],
+                    "Lon (°E)": d["lon"],
+                    "المبرر": d["geological_rationale"],
+                }
+                for d in plan["drill_points"]
+            ])
+            st.dataframe(drills_df, use_container_width=True, hide_index=True)
+
+        with st.expander("عرض حزمة مخرجات السحب الفضائي وتحليل GIS / QGIS المرسلة لـ Gemini"):
+            st.json(gis_bundle["qgis_gis_output"])
+
+        kml_output = build_comprehensive_kml(active_block, plan)
+        st.download_button(
+            label=f"⬇️ تحميل ملف Google Earth KML الشامل للبلوك {active_block['code']}",
+            data=kml_output,
+            file_name=f"AbbarAlJibal_{active_block['code']}_Auto_Survey.kml",
+            mime="application/vnd.google-earth.kml+xml",
+            type="primary",
+        )
+
+with tab_map:
+    plan = st.session_state.get(f"plan_{active_block['code']}")
+    if HAS_FOLIUM:
+        m = folium.Map(
+            location=[active_block["centroid_lat"], active_block["centroid_lon"]],
+            zoom_start=11,
+            tiles="Esri.WorldImagery",
+        )
+        poly_coords = [[v["lat"], v["lon"]] for v in active_block["vertices"]]
+        folium.Polygon(
+            locations=poly_coords,
+            color="#d4af37",
+            weight=3,
+            fill=True,
+            fill_color="#d4af37",
+            fill_opacity=0.20,
+            popup=f"حدود البلوك {active_block['code']} ({active_block['area_km2']} كم²)",
+        ).add_to(m)
+
+        if plan:
+            for vein in plan.get("veins", []):
+                v_coords = [[c["lat"], c["lon"]] for c in vein["coordinates"]]
+                folium.PolyLine(
+                    locations=v_coords,
+                    color="#ff9900",
+                    weight=4,
+                    popup=f"{vein['name']} | {vein['strike']} | {vein['gis_evidence']}",
+                    tooltip=vein["name"],
+                ).add_to(m)
+
+            for dp in plan.get("drill_points", []):
+                folium.Marker(
+                    location=[dp["lat"], dp["lon"]],
+                    icon=folium.Icon(color="red", icon="info-sign"),
+                    popup=f"{dp['hole_id']} ({dp['priority']}) - العمق: {dp['target_depth_m']} | {dp['geological_rationale']}",
+                    tooltip=f"{dp['hole_id']} - {dp['priority']}",
+                ).add_to(m)
+
+        st_folium(m, width=None, height=480, use_container_width=True)
+    else:
+        st.info("مكتبة folium غير متاحة حالياً.")
+
+    st.subheader("إحداثيات رؤوس البلوك (WGS84 وUTM 36N)")
+    rows = []
+    for idx, v in enumerate(active_block["vertices"], start=1):
+        row = {"الرأس": f"V{idx}", "Lat (°N)": v["lat"], "Lon (°E)": v["lon"]}
+        if idx - 1 < len(active_block.get("utm_36n", [])):
+            row["UTM Easting (m)"] = active_block["utm_36n"][idx - 1][0]
+            row["UTM Northing (m)"] = active_block["utm_36n"][idx - 1][1]
+        rows.append(row)
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+with tab_satellites:
+    for sat_key, sat_info in GOLD_SATELLITE_LAYERS.items():
+        with st.expander(f"{sat_info['name']} — {sat_info['sensor']}", expanded=(sat_key == "SAT1_SENTINEL2")):
+            st.write(f"**الغرض:** {sat_info['purpose']}")
+            for lyr in sat_info["layers"]:
+                st.markdown(f"- **{lyr['title']}** (`{lyr['id']}`) — المعادلة/الأسلوب: `{lyr['formula']}` | النطاقات: `{', '.join(lyr['bands'])}`")
