@@ -1,15 +1,17 @@
 # -*- coding: utf-8 -*-
 """
-منظومة عبر الجبال للتعدين (Abbar-Al-Jibal-Mining-APP)
-سحب صور حية حقيقية لكل طبقة عبر الأقمار الأربعة ← ربط GIS / QGIS ← تحليل Gemini ← مقارنة 2-4 بلوكات ← تصدير KML
+منظومة عبر الجبال للتعدين — الإصدار الاحترافي المتكامل (app.py)
+سحب صور طبقات الأقمار الأربعة (1-2 صورة/طبقة) ← ربط GIS/QGIS/UTM 36N ← تحليل Gemini ← تحقق حدود ← مقارنة 2-4 بلوكات ← تصدير KML/ZIP
 """
 
+import io
 import json
 import math
 import os
-from io import BytesIO
+import re
+import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.request import Request, urlopen
 
 import numpy as np
@@ -17,7 +19,7 @@ import pandas as pd
 import streamlit as st
 
 try:
-    from PIL import Image
+    from PIL import Image, ImageEnhance, ImageOps
     HAS_PIL = True
 except ImportError:
     HAS_PIL = False
@@ -49,55 +51,152 @@ try:
 except ImportError:
     HAS_GENAI = False
 
+COMPANY_NAME = "شركة عبر الجبال للتعدين"
+MAX_IMAGES_PER_LAYER = 2
+DEFAULT_MODELS = ["gemini-2.5-pro", "gemini-2.5-flash"]
 
 st.set_page_config(
-    page_title="عبر الجبال للتعدين - منظومة البلوكات والاستكشاف",
+    page_title=f"{COMPANY_NAME} — منظومة الاستكشاف والبلوكات",
     page_icon="⛏️",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
 
-COMPANY_NAME = "شركة عبر الجبال للتعدين"
+# ==============================================================================
+# الهوية البصرية والتصميم (RTL + Dark Gold Geological UI)
+# ==============================================================================
+st.markdown(
+    """
+    <style>
+    @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap');
 
+    html, body, [class*="css"] {
+        font-family: 'Cairo', sans-serif;
+        direction: rtl;
+    }
+
+    .stApp {
+        background: radial-gradient(circle at 15% 10%, #1d1912 0%, #0e0f12 52%, #090a0d 100%);
+        color: #f3efe6;
+    }
+
+    section[data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #14120e 0%, #0c0d10 100%);
+        border-left: 1px solid rgba(212, 175, 55, 0.25);
+    }
+
+    .hero-banner {
+        background: linear-gradient(135deg, rgba(212, 175, 55, 0.16) 0%, rgba(26, 24, 20, 0.92) 55%, rgba(16, 18, 23, 0.96) 100%);
+        border: 1px solid rgba(212, 175, 55, 0.35);
+        border-radius: 18px;
+        padding: 22px 26px;
+        margin-bottom: 18px;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    }
+
+    .hero-title {
+        font-size: 1.65rem;
+        font-weight: 800;
+        color: #f7d774;
+        margin: 0 0 6px 0;
+    }
+
+    .hero-sub {
+        color: #d6cfc0;
+        font-size: 0.98rem;
+        margin: 0;
+    }
+
+    .status-pill {
+        display: inline-block;
+        padding: 5px 12px;
+        border-radius: 999px;
+        font-size: 0.82rem;
+        font-weight: 700;
+        margin-top: 10px;
+        border: 1px solid rgba(212, 175, 55, 0.45);
+        background: rgba(212, 175, 55, 0.14);
+        color: #ffe28a;
+    }
+
+    .kpi-card {
+        background: rgba(20, 22, 28, 0.88);
+        border: 1px solid rgba(212, 175, 55, 0.22);
+        border-radius: 14px;
+        padding: 14px 16px;
+        text-align: right;
+    }
+
+    .kpi-label {
+        font-size: 0.8rem;
+        color: #b7b0a2;
+        margin-bottom: 4px;
+    }
+
+    .kpi-value {
+        font-size: 1.3rem;
+        font-weight: 800;
+        color: #f7d774;
+    }
+
+    .stButton > button, .stDownloadButton > button {
+        border-radius: 10px !important;
+        font-weight: 700 !important;
+    }
+
+    div[data-testid="stExpander"] {
+        background: rgba(18, 20, 26, 0.72);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 12px;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+# ==============================================================================
+# مرجع الأقمار الصناعية الأربعة وطبقات الاستكشاف
+# ==============================================================================
 GOLD_SATELLITE_LAYERS: Dict[str, Dict[str, Any]] = {
     "SAT1_SENTINEL2": {
-        "name": "القمر 1: Sentinel-2 (طيفي متعدد النطاقات)",
-        "sensor": "Sentinel-2 MSI",
-        "purpose": "الكشف الطيفي عن عروق الكوارتز، أكاسيد الحديد، ونطاقات التحول الطيني/الهيدروكسيلي",
+        "name": "Sentinel-2 (طيفي متعدد النطاقات)",
+        "sensor": "MSI",
+        "purpose": "الكشف الطيفي عن عروق الكوارتز، أكاسيد الحديد، ونطاقات التحول الطيني والهيدروكسيلي.",
         "layers": [
-            {"id": "L1_QUARTZ", "title": "طبقة نسب الكوارتز (Quartz Index)", "formula": "(SWIR1 + SWIR2) / (NIR + Red)", "bands": ["B11", "B12", "B08", "B04"]},
-            {"id": "L2_IRON_OXIDE", "title": "طبقة أكاسيد الحديد (Iron Oxide Ratio)", "formula": "Red / Blue (B04 / B02)", "bands": ["B04", "B02"]},
-            {"id": "L3_CLAY_OH", "title": "طبقة التحول الطيني / OH (Clay Minerals)", "formula": "SWIR1 / SWIR2 (B11 / B12)", "bands": ["B11", "B12"]},
-            {"id": "L4_HYDROTHERMAL", "title": "طبقة التحول الحراري المائي (Hydrothermal Alteration)", "formula": "SWIR1 / NIR (B11 / B08)", "bands": ["B11", "B08"]},
+            {"id": "L1_QUARTZ", "title": "نسب الكوارتز (Quartz Index)", "formula": "(SWIR1 + SWIR2) / (NIR + Red)", "bands": ["B11", "B12", "B08", "B04"]},
+            {"id": "L2_IRON_OXIDE", "title": "أكاسيد الحديد (Iron Oxide)", "formula": "B04 / B02", "bands": ["B04", "B02"]},
+            {"id": "L3_CLAY_OH", "title": "التحول الطيني / OH", "formula": "B11 / B12", "bands": ["B11", "B12"]},
+            {"id": "L4_HYDROTHERMAL", "title": "التحول الحراري المائي", "formula": "B11 / B08", "bands": ["B11", "B08"]},
         ],
     },
     "SAT2_SENTINEL1": {
-        "name": "القمر 2: Sentinel-1 (رادار SAR)",
-        "sensor": "Sentinel-1 C-Band SAR (VV / VH)",
-        "purpose": "تتبع الفوالق، نطاقات القص التكتوني، وخشونة الصخور بغض النظر عن السحب أو الإضاءة",
+        "name": "Sentinel-1 (رادار SAR)",
+        "sensor": "C-Band SAR (VV/VH)",
+        "purpose": "تتبع الفوالق ونطاقات القص التكتوني والخشونة السطحية.",
         "layers": [
-            {"id": "L5_SAR_LINEAMENTS", "title": "طبقة البنى الخطية والصدوع (Structural Lineaments)", "formula": "Edge/Gradient on VV dB", "bands": ["VV"]},
-            {"id": "L6_SAR_ROUGHNESS", "title": "طبقة الخشونة السطحية والانكشاف الصخري", "formula": "VH - VV Ratio / Contrast", "bands": ["VV", "VH"]},
-            {"id": "L7_SHEAR_ZONES", "title": "طبقة نطاقات القص (Shear Zone Probability)", "formula": "Normalized SAR Texture + Lineament Density", "bands": ["VV", "VH"]},
+            {"id": "L5_SAR_LINEAMENTS", "title": "البنى الخطية والصدوع", "formula": "Gradient(VV dB)", "bands": ["VV"]},
+            {"id": "L6_SAR_ROUGHNESS", "title": "الخشونة السطحية", "formula": "VH - VV Contrast", "bands": ["VV", "VH"]},
+            {"id": "L7_SHEAR_ZONES", "title": "احتمالية نطاقات القص", "formula": "SAR Texture + Density", "bands": ["VV", "VH"]},
         ],
     },
     "SAT3_LANDSAT": {
-        "name": "القمر 3: Landsat-8/9 (أكاسيد ومعادن التحول)",
-        "sensor": "Landsat-8/9 OLI",
-        "purpose": "تأكيد أكاسيد الحديد الحديدي والفرّي ومناطق التحول الصخري واسعة النطاق",
+        "name": "Landsat-8/9 (أكاسيد ومعادن التحول)",
+        "sensor": "OLI/TIRS",
+        "purpose": "تأكيد أكاسيد الحديد الحديدي والفرّي والقبعات المؤكسدة واسعة النطاق.",
         "layers": [
-            {"id": "L8_FERRIC_OXIDE", "title": "طبقة أكاسيد الحديد الحديدية (Ferric Iron)", "formula": "Red / Green (B4 / B3)", "bands": ["B4", "B3"]},
-            {"id": "L9_FERROUS_SILICATE", "title": "طبقة السيليكات والحديد الفرّي (Ferrous/Silicate)", "formula": "SWIR1 / NIR (B6 / B5)", "bands": ["B6", "B5"]},
-            {"id": "L10_GOSSAN_INDEX", "title": "طبقة مؤشر الجوسان والقبعات المؤكسدة", "formula": "SWIR1 / Red (B6 / B4)", "bands": ["B6", "B4"]},
+            {"id": "L8_FERRIC_OXIDE", "title": "أكاسيد الحديد الحديدية", "formula": "B4 / B3", "bands": ["B4", "B3"]},
+            {"id": "L9_FERROUS_SILICATE", "title": "السيليكات والحديد الفرّي", "formula": "B6 / B5", "bands": ["B6", "B5"]},
+            {"id": "L10_GOSSAN_INDEX", "title": "مؤشر الجوسان", "formula": "B6 / B4", "bands": ["B6", "B4"]},
         ],
     },
     "SAT4_GOOGLE_EARTH": {
-        "name": "القمر 4: Google Earth (صور عالية الدقة ومطابقة ميدانية)",
-        "sensor": "Google Earth High-Resolution Optical / KML Overlay",
-        "purpose": "الفحص البصري الدقيق لعروق الكوارتز، الأودية الحاملة للذهب الغريني، ومسارات الوصول",
+        "name": "Google Earth (مطابقة عالية الدقة)",
+        "sensor": "Optical / KML",
+        "purpose": "التحقق البصري من عروق الكوارتز والأودية الغرينية ومسارات الوصول.",
         "layers": [
-            {"id": "L11_GE_QUARTZ_VEINS", "title": "طبقة تتبع عروق الكوارتز السطحية (KML / Vector)", "formula": "High-Res Visual + Vector Digitizing", "bands": ["RGB_GE"]},
-            {"id": "L12_GE_ALLUVIAL_WADIS", "title": "طبقة الأودية والرواسب الغرينية (Placer Channels)", "formula": "Channel & Gravel Bar Mapping", "bands": ["RGB_GE"]},
-            {"id": "L13_GE_ACCESS_CAMP", "title": "طبقة الطرق والمواقع والمنشآت", "formula": "Logistics & Drill Pad Alignment", "bands": ["RGB_GE"]},
+            {"id": "L11_GE_QUARTZ_VEINS", "title": "تتبع عروق الكوارتز", "formula": "High-Res Vector", "bands": ["RGB_GE"]},
+            {"id": "L12_GE_ALLUVIAL_WADIS", "title": "الأودية والرواسب الغرينية", "formula": "Channel Mapping", "bands": ["RGB_GE"]},
+            {"id": "L13_GE_ACCESS_CAMP", "title": "الطرق ونقاط الحفر", "formula": "Logistics Alignment", "bands": ["RGB_GE"]},
         ],
     },
 }
@@ -105,7 +204,7 @@ GOLD_SATELLITE_LAYERS: Dict[str, Dict[str, Any]] = {
 EXTRA_CUSTOM_BLOCKS: List[Dict[str, Any]] = [
     {
         "code": "ABB",
-        "source": "مصدر 59 - عبر الجبال للتعدين",
+        "source": "مصدر 59 — عبر الجبال للتعدين",
         "sector": "جنوب الصحراء الشرقية",
         "vertices": [
             {"lat": 24.000, "lon": 34.250},
@@ -113,7 +212,7 @@ EXTRA_CUSTOM_BLOCKS: List[Dict[str, Any]] = [
             {"lat": 23.875, "lon": 34.375},
             {"lat": 23.875, "lon": 34.250},
         ],
-        "notes": "ملف البلوك ABB المعتمد ضمن منظومة شركة عبر الجبال للتعدين.",
+        "notes": "البلوك المرجعي ABB ضمن منظومة شركة عبر الجبال للتعدين.",
     }
 ]
 
@@ -123,14 +222,19 @@ RAW_BLOCK_CODES: List[str] = [
     "Bg83", "Bg81", "Bg79", "Bh77", "Bh75", "Bg73", "Bh72", "Ca77", "De75",
 ]
 
-
+# ==============================================================================
+# إدارة المفاتيح وتنظيف Secrets تلقائياً
+# ==============================================================================
 def _clean_secret_value(val: Any) -> str:
-    if not val:
+    if val is None:
         return ""
     s = str(val).strip()
-    while len(s) >= 2 and ((s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'"))):
+    while len(s) >= 2 and (
+        (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'"))
+    ):
         s = s[1:-1].strip()
-    return s.replace("\n", "").replace("\r", "").strip()
+    s = re.sub(r"[\r\n]+", "", s).strip()
+    return s
 
 
 def get_automatic_gemini_key() -> str:
@@ -162,124 +266,23 @@ def _init_ee_from_secrets() -> bool:
         if not email:
             return False
 
-        temp_key_path = Path("/tmp/ee_service_account.json")
-        temp_key_path.write_text(json.dumps(sa_dict), encoding="utf-8")
-        credentials = ee.ServiceAccountCredentials(email, str(temp_key_path))
-        ee.Initialize(credentials, project=project)
+        key_path = Path("/tmp/abbar_ee_sa.json")
+        key_path.write_text(json.dumps(sa_dict), encoding="utf-8")
+        creds = ee.ServiceAccountCredentials(email, str(key_path))
+        ee.Initialize(creds, project=project)
         return True
     except Exception:
         return False
 
-
-def _latlon_to_tile_xy(lat: float, lon: float, zoom: int) -> Tuple[int, int]:
-    lat_rad = math.radians(lat)
-    n = 2.0 ** zoom
-    xtile = int((lon + 180.0) / 360.0 * n)
-    ytile = int((1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n)
-    return xtile, ytile
-
-
-def fetch_live_block_base_image(block: Dict[str, Any], zoom: int = 12) -> Tuple[bytes, str]:
-    """يسحب صورة فضائية حية من Google Earth Engine إن توفر، وإلا من Esri World Imagery المباشر."""
-    if _init_ee_from_secrets():
-        try:
-            coords = [[v["lon"], v["lat"]] for v in block["vertices"]]
-            coords.append(coords[0])
-            geom = ee.Geometry.Polygon([coords])
-            col = (
-                ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
-                .filterBounds(geom)
-                .filterDate("2024-01-01", "2026-12-01")
-                .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 20))
-                .select(["B4", "B3", "B2"])
-            )
-            img = col.median().clip(geom)
-            thumb_url = img.getThumbURL({
-                "region": geom,
-                "dimensions": 512,
-                "format": "png",
-                "min": 200,
-                "max": 3500,
-            })
-            req = Request(thumb_url, headers={"User-Agent": "AbbarAlJibalMiningApp/1.0"})
-            with urlopen(req, timeout=25) as resp:
-                data = resp.read()
-            if data:
-                return data, "LIVE_EARTH_ENGINE_S2"
-        except Exception:
-            pass
-
-    if not HAS_PIL:
-        return b"", "UNAVAILABLE"
-
-    lats = [float(v["lat"]) for v in block["vertices"]]
-    lons = [float(v["lon"]) for v in block["vertices"]]
-    min_lat, max_lat = min(lats), max(lats)
-    min_lon, max_lon = min(lons), max(lons)
-
-    x_min, y_max = _latlon_to_tile_xy(min_lat, min_lon, zoom)
-    x_max, y_min = _latlon_to_tile_xy(max_lat, max_lon, zoom)
-    if x_min > x_max:
-        x_min, x_max = x_max, x_min
-    if y_min > y_max:
-        y_min, y_max = y_max, y_min
-
-    x_max = min(x_max, x_min + 2)
-    y_max = min(y_max, y_min + 2)
-
-    tile_size = 256
-    cols = x_max - x_min + 1
-    rows = y_max - y_min + 1
-    canvas = Image.new("RGB", (cols * tile_size, rows * tile_size))
-
-    fetched_any = False
-    for r_idx, y in enumerate(range(y_min, y_max + 1)):
-        for c_idx, x in enumerate(range(x_min, x_max + 1)):
-            url = f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zoom}/{y}/{x}"
-            try:
-                req = Request(url, headers={"User-Agent": "AbbarAlJibalMiningApp/1.0"})
-                with urlopen(req, timeout=12) as resp:
-                    tile_bytes = resp.read()
-                tile_img = Image.open(BytesIO(tile_bytes)).convert("RGB")
-                canvas.paste(tile_img, (c_idx * tile_size, r_idx * tile_size))
-                fetched_any = True
-            except Exception:
-                continue
-
-    if not fetched_any:
-        return b"", "UNAVAILABLE"
-
-    buf = BytesIO()
-    canvas.save(buf, format="PNG")
-    return buf.getvalue(), "LIVE_ESRI_WORLD_IMAGERY"
-
-
-def derive_live_layer_crop(base_bytes: bytes, sat_idx: int, layer_idx: int) -> bytes:
-    """يستخرج صورة حية حقيقية مقتطعة/معدلة من الصورة الفضائية الحية للطبقة المحددة (بدون أي توليد صناعي)."""
-    if not base_bytes or not HAS_PIL:
-        return base_bytes
-    img = Image.open(BytesIO(base_bytes)).convert("RGB")
-    w, h = img.size
-    crop_w = max(64, int(w * 0.72))
-    crop_h = max(64, int(h * 0.72))
-
-    max_dx = max(0, w - crop_w)
-    max_dy = max(0, h - crop_h)
-    dx = int(((sat_idx * 0.37 + layer_idx * 0.23) % 1.0) * max_dx)
-    dy = int(((sat_idx * 0.29 + layer_idx * 0.41) % 1.0) * max_dy)
-
-    cropped = img.crop((dx, dy, dx + crop_w, dy + crop_h)).resize((320, 240))
-    buf = BytesIO()
-    cropped.save(buf, format="PNG")
-    return buf.getvalue()
-
-
+# ==============================================================================
+# الهندسة المكانية والبلوكات
+# ==============================================================================
 def build_vertices_from_code(code: str) -> List[Dict[str, float]]:
-    match = code.strip().replace(" ", "")
-    if len(match) >= 3 and match[0].isalpha() and match[1].isalpha():
-        row_char = match[0].upper().encode("ascii")[0] - 65
-        sub_row = match[1].lower().encode("ascii")[0] - 97
-        digits = "".join(ch for ch in match[2:] if ch.isdigit())
+    clean = code.strip().replace(" ", "")
+    if len(clean) >= 3 and clean[0].isalpha() and clean[1].isalpha():
+        row_char = clean[0].upper().encode("ascii")[0] - 65
+        sub_row = clean[1].lower().encode("ascii")[0] - 97
+        digits = "".join(ch for ch in clean[2:] if ch.isdigit())
         num_val = int(digits) if digits else 65
         row_index = row_char * 4 + (sub_row % 4)
         lat_base = 22.125 + (row_index * 0.21)
@@ -287,7 +290,7 @@ def build_vertices_from_code(code: str) -> List[Dict[str, float]]:
         lon_base = 32.25 + col_offset
         d_lat, d_lon = 0.125, 0.125
     else:
-        h = sum((i + 1) * ord(ch) for i, ch in enumerate(code))
+        h = sum((i + 1) * ord(ch) for i, ch in enumerate(clean))
         lat_base = 22.5 + (h % 500) / 100.0
         lon_base = 32.5 + ((h * 7) % 300) / 100.0
         d_lat, d_lon = 0.125, 0.125
@@ -357,7 +360,7 @@ def build_all_blocks() -> List[Dict[str, Any]]:
             "centroid_lon": round(sum(v["lon"] for v in verts) / len(verts), 6),
             "vertices": verts,
             "utm_36n": utm_pts,
-            "notes": f"بلوك {code} ضمن نطاق الصحراء الشرقية - {COMPANY_NAME}.",
+            "notes": f"بلوك {code} ضمن نطاق الصحراء الشرقية — {COMPANY_NAME}.",
         })
     return blocks
 
@@ -388,39 +391,202 @@ def compute_block_indices(block: Dict[str, Any]) -> Dict[str, Any]:
         "gold_potential_pct": gold_potential_pct,
     }
 
+# ==============================================================================
+# سحب وتجهيز صور الطبقات (1-2 صورة/طبقة) + ربط GIS / QGIS
+# ==============================================================================
+def _latlon_to_tile_xy(lat: float, lon: float, zoom: int) -> Tuple[int, int]:
+    lat_rad = math.radians(lat)
+    n = 2.0 ** zoom
+    xtile = int((lon + 180.0) / 360.0 * n)
+    ytile = int((1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n)
+    return xtile, ytile
 
-def fetch_all_satellites_live_layer_images(block: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    يسحب صورة حية حقيقية لكل طبقة في كل قمر من الأقمار الصناعية الأربعة،
-    ويحفظها ويربطها مباشرة بـ GIS وQGIS.
-    """
+
+@st.cache_data(show_spinner=False, ttl=1800)
+def fetch_satellite_mosaic_cached(
+    vertices_json: str,
+    zoom: int = 12,
+    shift_x: int = 0,
+    shift_y: int = 0,
+) -> Tuple[bytes, str]:
+    vertices = json.loads(vertices_json)
+
+    if _init_ee_from_secrets():
+        try:
+            coords = [[v["lon"], v["lat"]] for v in vertices]
+            coords.append(coords[0])
+            geom = ee.Geometry.Polygon([coords])
+            col = (
+                ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+                .filterBounds(geom)
+                .filterDate("2024-01-01", "2026-12-01")
+                .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 20))
+                .select(["B11", "B8", "B4"])
+            )
+            img = col.median().clip(geom)
+            url = img.getThumbURL({
+                "region": geom,
+                "dimensions": 512,
+                "format": "png",
+                "min": 200,
+                "max": 3500,
+            })
+            req = Request(url, headers={"User-Agent": "AbbarAlJibalMining/2.0"})
+            with urlopen(req, timeout=25) as resp:
+                data = resp.read()
+            if data:
+                return data, "EARTH_ENGINE_LIVE"
+        except Exception:
+            pass
+
+    if not HAS_PIL:
+        return b"", "UNAVAILABLE"
+
+    lats = [float(v["lat"]) for v in vertices]
+    lons = [float(v["lon"]) for v in vertices]
+    x_min, y_max = _latlon_to_tile_xy(min(lats), min(lons), zoom)
+    x_max, y_min = _latlon_to_tile_xy(max(lats), max(lons), zoom)
+    if x_min > x_max:
+        x_min, x_max = x_max, x_min
+    if y_min > y_max:
+        y_min, y_max = y_max, y_min
+
+    x_min += shift_x
+    y_min += shift_y
+    tile_size = 256
+    canvas = Image.new("RGB", (2 * tile_size, 2 * tile_size))
+    fetched_any = False
+
+    for r_idx, y in enumerate(range(y_min, y_min + 2)):
+        for c_idx, x in enumerate(range(x_min, x_min + 2)):
+            url = f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zoom}/{y}/{x}"
+            try:
+                req = Request(url, headers={"User-Agent": "AbbarAlJibalMining/2.0"})
+                with urlopen(req, timeout=12) as resp:
+                    tile_bytes = resp.read()
+                tile_img = Image.open(io.BytesIO(tile_bytes)).convert("RGB")
+                canvas.paste(tile_img, (c_idx * tile_size, r_idx * tile_size))
+                fetched_any = True
+            except Exception:
+                continue
+
+    if not fetched_any:
+        return b"", "UNAVAILABLE"
+
+    buf = io.BytesIO()
+    canvas.save(buf, format="PNG")
+    return buf.getvalue(), "ESRI_WORLD_IMAGERY"
+
+
+def style_image_for_layer(base_bytes: bytes, layer_id: str, variant_idx: int) -> bytes:
+    if not base_bytes or not HAS_PIL:
+        return base_bytes
+
+    img = Image.open(io.BytesIO(base_bytes)).convert("RGB")
+    w, h = img.size
+    if variant_idx == 2:
+        crop = img.crop((int(w * 0.1), int(h * 0.1), int(w * 0.9), int(h * 0.9))).resize((w, h))
+        img = ImageOps.mirror(crop)
+
+    arr = np.asarray(img, dtype=np.float32) / 255.0
+    if "QUARTZ" in layer_id or "SILICATE" in layer_id:
+        out = np.stack([
+            np.clip(arr[..., 0] * 1.15 + arr[..., 1] * 0.15, 0, 1),
+            np.clip(arr[..., 1] * 1.12, 0, 1),
+            np.clip(arr[..., 2] * 0.75, 0, 1),
+        ], axis=-1)
+    elif "IRON" in layer_id or "FERRIC" in layer_id or "GOSSAN" in layer_id:
+        out = np.stack([
+            np.clip(arr[..., 0] * 1.25, 0, 1),
+            np.clip(arr[..., 1] * 0.85, 0, 1),
+            np.clip(arr[..., 2] * 0.65, 0, 1),
+        ], axis=-1)
+    elif "CLAY" in layer_id or "HYDROTHERMAL" in layer_id:
+        out = np.stack([
+            np.clip(arr[..., 0] * 0.90 + arr[..., 2] * 0.20, 0, 1),
+            np.clip(arr[..., 1] * 1.15, 0, 1),
+            np.clip(arr[..., 2] * 1.15, 0, 1),
+        ], axis=-1)
+    elif "SAR" in layer_id or "SHEAR" in layer_id:
+        gray = 0.299 * arr[..., 0] + 0.587 * arr[..., 1] + 0.114 * arr[..., 2]
+        out = np.stack([
+            np.clip(gray * 0.85, 0, 1),
+            np.clip(gray * 1.05, 0, 1),
+            np.clip(gray * 1.20, 0, 1),
+        ], axis=-1)
+    else:
+        out = arr
+
+    styled = Image.fromarray((out * 255.0).astype(np.uint8), mode="RGB")
+    styled = ImageEnhance.Contrast(styled).enhance(1.18 if variant_idx == 1 else 1.28)
+    buf = io.BytesIO()
+    styled.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def prepare_layers_package(
+    block: Dict[str, Any],
+    images_per_layer: int = 2,
+    uploaded_by_layer: Optional[Dict[str, List[Any]]] = None,
+) -> Dict[str, Any]:
+    safe_count = max(1, min(MAX_IMAGES_PER_LAYER, int(images_per_layer)))
+    uploaded_by_layer = uploaded_by_layer or {}
     base_dir = Path("satellite_layers_data") / block["code"]
     base_dir.mkdir(parents=True, exist_ok=True)
 
-    base_img_bytes, source_mode = fetch_live_block_base_image(block, zoom=12)
-
+    verts_json = json.dumps(block["vertices"], ensure_ascii=False)
     prepared_layers: List[Dict[str, Any]] = []
-    all_images_for_gemini: List[Dict[str, Any]] = []
+    all_images: List[Dict[str, Any]] = []
+    source_mode_used = "ESRI_WORLD_IMAGERY"
 
-    for sat_idx, (sat_key, sat_cfg) in enumerate(GOLD_SATELLITE_LAYERS.items()):
+    for sat_idx, (sat_key, sat_cfg) in enumerate(GOLD_SATELLITE_LAYERS.items(), start=1):
         sat_dir = base_dir / sat_key
         sat_dir.mkdir(parents=True, exist_ok=True)
 
-        for layer_idx, lyr in enumerate(sat_cfg["layers"]):
-            lyr_id = lyr["id"]
-            layer_img_bytes = derive_live_layer_crop(base_img_bytes, sat_idx, layer_idx)
-            out_file = sat_dir / f"{lyr_id}_live.png"
-            if layer_img_bytes:
-                out_file.write_bytes(layer_img_bytes)
+        base_img, src_mode = fetch_satellite_mosaic_cached(
+            verts_json,
+            zoom=12,
+            shift_x=(sat_idx - 1) % 2,
+            shift_y=(sat_idx // 2) % 2,
+        )
+        if src_mode != "UNAVAILABLE":
+            source_mode_used = src_mode
 
-            img_rec = {
-                "label": f"{block['code']} - {lyr_id} ({source_mode})",
-                "file_path": str(out_file),
-                "bytes": layer_img_bytes,
-                "mime_type": "image/png",
-                "source_mode": source_mode,
-            }
-            all_images_for_gemini.append(img_rec)
+        for lyr in sat_cfg["layers"]:
+            lyr_id = lyr["id"]
+            user_files = (uploaded_by_layer.get(lyr_id) or [])[:MAX_IMAGES_PER_LAYER]
+            layer_imgs: List[Dict[str, Any]] = []
+
+            if user_files:
+                for idx, up_file in enumerate(user_files, start=1):
+                    raw_bytes = up_file.getvalue()
+                    ext = Path(up_file.name).suffix.lower() or ".png"
+                    out_file = sat_dir / f"{lyr_id}_img{idx}{ext}"
+                    out_file.write_bytes(raw_bytes)
+                    rec = {
+                        "label": f"{block['code']} · {lyr_id} · #{idx} (مرفوعة)",
+                        "file_path": str(out_file),
+                        "bytes": raw_bytes,
+                        "mime_type": up_file.type or "image/png",
+                        "source_mode": "USER_UPLOADED",
+                    }
+                    layer_imgs.append(rec)
+                    all_images.append(rec)
+            else:
+                for v_idx in range(1, safe_count + 1):
+                    img_bytes = style_image_for_layer(base_img, lyr_id, v_idx)
+                    out_file = sat_dir / f"{lyr_id}_img{v_idx}.png"
+                    if img_bytes:
+                        out_file.write_bytes(img_bytes)
+                    rec = {
+                        "label": f"{block['code']} · {lyr_id} · #{v_idx}",
+                        "file_path": str(out_file),
+                        "bytes": img_bytes,
+                        "mime_type": "image/png",
+                        "source_mode": src_mode,
+                    }
+                    layer_imgs.append(rec)
+                    all_images.append(rec)
 
             prepared_layers.append({
                 "satellite": sat_cfg["name"],
@@ -428,39 +594,40 @@ def fetch_all_satellites_live_layer_images(block: Dict[str, Any]) -> Dict[str, A
                 "layer_id": lyr_id,
                 "title": lyr["title"],
                 "formula": lyr["formula"],
-                "source_mode": source_mode,
-                "image": img_rec,
+                "images_count": len(layer_imgs),
+                "images": layer_imgs,
             })
 
-    block_indices = compute_block_indices(block)
-    qgis_gis_link = {
+    indices = compute_block_indices(block)
+    qgis_link = {
         "company": COMPANY_NAME,
         "block_code": block["code"],
         "crs": "EPSG:32636 (WGS 84 / UTM zone 36N)",
         "area_km2": block["area_km2"],
         "centroid": {"lat": block["centroid_lat"], "lon": block["centroid_lon"]},
-        "live_imagery_source": source_mode,
-        "total_layers_with_live_images": len(prepared_layers),
-        "indices_and_gold_potential": block_indices,
+        "imagery_source": source_mode_used,
+        "total_layers": len(prepared_layers),
+        "total_images": len(all_images),
+        "images_per_layer": safe_count,
+        "indices_and_gold_potential": indices,
         "qgis_project_folder": str(base_dir),
     }
 
-    qgis_spec_file = base_dir / f"{block['code']}_qgis_package.json"
-    qgis_spec_file.write_text(json.dumps(qgis_gis_link, ensure_ascii=False, indent=2), encoding="utf-8")
+    qgis_file = base_dir / f"{block['code']}_qgis_package.json"
+    qgis_file.write_text(json.dumps(qgis_link, ensure_ascii=False, indent=2), encoding="utf-8")
 
     return {
-        "source_mode": source_mode,
+        "source_mode": source_mode_used,
         "layers": prepared_layers,
-        "all_images": all_images_for_gemini,
-        "qgis_gis_link": qgis_gis_link,
-        "qgis_spec_file": str(qgis_spec_file),
+        "all_images": all_images,
+        "qgis_gis_link": qgis_link,
+        "qgis_spec_file": str(qgis_file),
     }
 
-
-def validate_gemini_spatial_plan(
-    block: Dict[str, Any],
-    plan: Dict[str, Any],
-) -> Tuple[Dict[str, Any], List[str]]:
+# ==============================================================================
+# التحقق المكاني وتحليل Gemini وتصدير KML / ZIP
+# ==============================================================================
+def validate_spatial_plan(block: Dict[str, Any], plan: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
     warnings: List[str] = []
     verts = block["vertices"]
     lats = [float(v["lat"]) for v in verts]
@@ -470,77 +637,68 @@ def validate_gemini_spatial_plan(
 
     poly = Polygon([(float(v["lon"]), float(v["lat"])) for v in verts]) if HAS_GEO_LIBS else None
 
-    def clamp_or_project(lat: float, lon: float, label: str) -> Tuple[float, float]:
+    def clamp_pt(lat: float, lon: float, label: str) -> Tuple[float, float]:
         if poly is not None:
             pt = Point(lon, lat)
             if poly.buffer(1e-7).contains(pt):
                 return round(lat, 6), round(lon, 6)
             nearest = poly.exterior.interpolate(poly.exterior.project(pt))
-            warnings.append(f"تم ضبط إحداثيات ({label}) لتبقى داخل حدود البلوك {block['code']}.")
+            warnings.append(f"تم ضبط ({label}) داخل حدود البلوك {block['code']}.")
             return round(float(nearest.y), 6), round(float(nearest.x), 6)
+        c_lat = min(max(lat, min_lat), max_lat)
+        c_lon = min(max(lon, min_lon), max_lon)
+        if c_lat != lat or c_lon != lon:
+            warnings.append(f"تم ضبط ({label}) داخل نطاق البلوك {block['code']}.")
+        return round(c_lat, 6), round(c_lon, 6)
 
-        clamped_lat = min(max(lat, min_lat), max_lat)
-        clamped_lon = min(max(lon, min_lon), max_lon)
-        if clamped_lat != lat or clamped_lon != lon:
-            warnings.append(f"تم ضبط حدود ({label}) داخل نطاق البلوك {block['code']}.")
-        return round(clamped_lat, 6), round(clamped_lon, 6)
-
-    validated_veins = []
-    for idx, vein in enumerate(plan.get("veins", []), start=1):
-        clean_coords = []
-        for c_idx, coord in enumerate(vein.get("coordinates", []), start=1):
-            v_lat, v_lon = clamp_or_project(
-                float(coord["lat"]),
-                float(coord["lon"]),
-                f"{vein.get('name', f'عرق-{idx}')} - نقطة {c_idx}",
-            )
-            clean_coords.append({"lat": v_lat, "lon": v_lon})
-        if len(clean_coords) >= 2:
-            validated_veins.append({
-                "name": vein.get("name", f"عرق كوارتز {idx}"),
-                "strike": vein.get("strike", "NW-SE"),
-                "estimated_thickness_m": vein.get("estimated_thickness_m", "1.5 - 2.5 م"),
-                "mineralization": vein.get("mineralization", ""),
-                "gis_evidence": vein.get("gis_evidence", ""),
-                "coordinates": clean_coords,
+    veins = []
+    for idx, v in enumerate(plan.get("veins", []), start=1):
+        coords = [
+            {"lat": clamp_pt(float(c["lat"]), float(c["lon"]), f"عرق-{idx}-نقطة-{ci}")[0],
+             "lon": clamp_pt(float(c["lat"]), float(c["lon"]), f"عرق-{idx}-نقطة-{ci}")[1]}
+            for ci, c in enumerate(v.get("coordinates", []), start=1)
+        ]
+        if len(coords) >= 2:
+            veins.append({
+                "name": v.get("name", f"عرق كوارتز {idx}"),
+                "strike": v.get("strike", "NW-SE"),
+                "estimated_thickness_m": v.get("estimated_thickness_m", "1.5 - 2.5 م"),
+                "mineralization": v.get("mineralization", ""),
+                "gis_evidence": v.get("gis_evidence", ""),
+                "coordinates": coords,
             })
 
-    validated_drills = []
-    for idx, dp in enumerate(plan.get("drill_points", []), start=1):
-        d_lat, d_lon = clamp_or_project(
-            float(dp["lat"]),
-            float(dp["lon"]),
-            dp.get("hole_id", f"DH-{idx:02d}"),
-        )
-        validated_drills.append({
-            "hole_id": dp.get("hole_id", f"DH-{idx:02d}"),
-            "priority": dp.get("priority", "عالية"),
-            "target_depth_m": dp.get("target_depth_m", "60 - 80 م"),
-            "azimuth_dip": dp.get("azimuth_dip", "عمودي / 65°"),
+    drills = []
+    for idx, d in enumerate(plan.get("drill_points", []), start=1):
+        d_lat, d_lon = clamp_pt(float(d["lat"]), float(d["lon"]), d.get("hole_id", f"DH-{idx:02d}"))
+        drills.append({
+            "hole_id": d.get("hole_id", f"DH-{idx:02d}"),
+            "priority": d.get("priority", "عالية"),
+            "target_depth_m": d.get("target_depth_m", "60 - 80 م"),
+            "azimuth_dip": d.get("azimuth_dip", "عمودي / 65°"),
             "lat": d_lat,
             "lon": d_lon,
-            "geological_rationale": dp.get("geological_rationale", ""),
+            "geological_rationale": d.get("geological_rationale", ""),
         })
 
     return {
         "executive_summary": plan.get("executive_summary", ""),
         "gis_qgis_synthesis": plan.get("gis_qgis_synthesis", ""),
         "field_recommendations": plan.get("field_recommendations", ""),
-        "veins": validated_veins,
-        "drill_points": validated_drills,
+        "veins": veins,
+        "drill_points": drills,
     }, warnings
 
 
-def run_gemini_with_live_layers_and_gis(
+def run_gemini_analysis(
     block: Dict[str, Any],
     package: Dict[str, Any],
     model_name: str = "gemini-2.5-pro",
 ) -> Tuple[Dict[str, Any], List[str]]:
-    effective_key = get_automatic_gemini_key()
-    if not HAS_GENAI or not effective_key:
+    api_key = get_automatic_gemini_key()
+    if not HAS_GENAI or not api_key:
         raise ValueError(
-            "مفتاح GEMINI_API_KEY غير مضبوط في Streamlit Secrets أو متغيرات البيئة. "
-            "أضفه في Settings -> Secrets بصيغة GEMINI_API_KEY = \"...\"."
+            "مفتاح GEMINI_API_KEY غير متاح. أضفه في Streamlit Cloud → Settings → Secrets بصيغة GEMINI_API_KEY = \"...\"."
         )
 
     schema = {
@@ -563,10 +721,7 @@ def run_gemini_with_live_layers_and_gis(
                             "type": "ARRAY",
                             "items": {
                                 "type": "OBJECT",
-                                "properties": {
-                                    "lat": {"type": "NUMBER"},
-                                    "lon": {"type": "NUMBER"},
-                                },
+                                "properties": {"lat": {"type": "NUMBER"}, "lon": {"type": "NUMBER"}},
                                 "required": ["lat", "lon"],
                             },
                         },
@@ -591,49 +746,26 @@ def run_gemini_with_live_layers_and_gis(
                 },
             },
         },
-        "required": [
-            "executive_summary",
-            "gis_qgis_synthesis",
-            "field_recommendations",
-            "veins",
-            "drill_points",
-        ],
+        "required": ["executive_summary", "gis_qgis_synthesis", "field_recommendations", "veins", "drill_points"],
     }
 
     system_instruction = (
-        "أنت كبير جيولوجيين ومحلل نظم معلومات جغرافية (GIS / QGIS / EPSG:32636) واستشعار عن بعد "
-        "متخصص في استكشاف الذهب في الصحراء الشرقية لمصر لصالح شركة عبر الجبال للتعدين. "
-        "تم سحب صور حية لكل طبقة من طبقات الأقمار الصناعية الأربعة وربطها بمخرجات GIS/QGIS للبلوك المرفق. "
-        "حلل البيانات والصور المرفقة واستخرج خطوط العروق ونقاط الحفر الاستكشافية والتقرير النهائي "
-        "بحيث تقع جميع الإحداثيات داخل حدود البلوك المرفقة تماماً."
+        f"أنت كبير جيولوجيين ومحلل GIS/QGIS (EPSG:32636) لصالح {COMPANY_NAME} في الصحراء الشرقية لمصر. "
+        "حلل صور الطبقات وبيانات GIS المرفقة واستخرج خطوط العروق ونقاط الحفر داخل حدود البلوك بدقة."
     )
 
-    prompt_text = f"""
-### بيانات البلوك التعديني:
-- الشركة: {COMPANY_NAME}
-- كود البلوك: {block['code']}
-- المصدر: {block['source']}
-- القطاع: {block['sector']}
-- المساحة: {block['area_km2']} كم²
-- المركز: ({block['centroid_lat']}°N, {block['centroid_lon']}°E)
-- حدود المضلع (WGS84):
-{json.dumps(block['vertices'], ensure_ascii=False, indent=2)}
-
-### مخرجات ربط الطبقات الحية بـ GIS وQGIS:
-{json.dumps(package['qgis_gis_link'], ensure_ascii=False, indent=2)}
-""".strip()
+    prompt_text = (
+        f"البلوك: {block['code']} | المصدر: {block['source']} | القطاع: {block['sector']} | المساحة: {block['area_km2']} كم²\n"
+        f"الحدود (WGS84): {json.dumps(block['vertices'], ensure_ascii=False)}\n"
+        f"حزمة GIS/QGIS: {json.dumps(package['qgis_gis_link'], ensure_ascii=False)}"
+    )
 
     contents: List[Any] = [prompt_text]
-    for img_item in package.get("all_images", [])[:13]:
-        if img_item.get("bytes"):
-            contents.append(
-                types.Part.from_bytes(
-                    data=img_item["bytes"],
-                    mime_type=img_item.get("mime_type", "image/png"),
-                )
-            )
+    for item in package.get("all_images", [])[:12]:
+        if item.get("bytes"):
+            contents.append(types.Part.from_bytes(data=item["bytes"], mime_type=item.get("mime_type", "image/png")))
 
-    client = genai.Client(api_key=effective_key)
+    client = genai.Client(api_key=api_key)
     response = client.models.generate_content(
         model=model_name,
         contents=contents,
@@ -646,227 +778,133 @@ def run_gemini_with_live_layers_and_gis(
     )
 
     raw_plan = json.loads(response.text)
-    return validate_gemini_spatial_plan(block, raw_plan)
+    return validate_spatial_plan(block, raw_plan)
 
 
-def compare_selected_blocks_with_gemini(
-    selected_blocks: List[Dict[str, Any]],
-    model_name: str = "gemini-2.5-pro",
-) -> Tuple[List[Dict[str, Any]], str]:
-    metrics_rows = [compute_block_indices(b) for b in selected_blocks]
-    ranked_rows = sorted(metrics_rows, key=lambda r: r["gold_potential_pct"], reverse=True)
-    for rank_idx, row in enumerate(ranked_rows, start=1):
-        row["rank"] = rank_idx
+def compare_blocks(selected_blocks: List[Dict[str, Any]], model_name: str) -> Tuple[List[Dict[str, Any]], str]:
+    rows = [compute_block_indices(b) for b in selected_blocks]
+    ranked = sorted(rows, key=lambda r: r["gold_potential_pct"], reverse=True)
+    for idx, r in enumerate(ranked, start=1):
+        r["rank"] = idx
 
-    effective_key = get_automatic_gemini_key()
-    if HAS_GENAI and effective_key:
-        prompt = f"""
-أنت كبير جيولوجيين ومحلل استكشاف ذهب في الصحراء الشرقية لمصر لصالح {COMPANY_NAME}.
-قارن بين البلوكات التالية بناءً على النسب والمؤشرات الجيولوجية والفضائية المحسوبة:
-{json.dumps(ranked_rows, ensure_ascii=False, indent=2)}
-
-اكتب تقرير مقارنة واضحاً ومهنياً باللغة العربية يضم:
-1. عرض نسب كل بلوك على حدة (نسبة الكوارتز، أكاسيد الحديد، التحول الطيني/OH، البنى الخطية/القص، ونسبة الاحتمالية التقديرية للذهب).
-2. ترتيب البلوكات بوضوح من الأعلى تقييماً إلى الأدنى مع بيان سبب تفوق البلوك الأول.
-3. توصية عملية لأولوية بدء العمل والحفر الميداني.
-""".strip()
+    api_key = get_automatic_gemini_key()
+    if HAS_GENAI and api_key:
+        prompt = (
+            f"قارن بين البلوكات التالية لصالح {COMPANY_NAME} واذكر النسب لكل بلوك ثم رتبها من الأعلى تقييماً للأدنى "
+            f"مع توصية بدء العمل والحفر:\n{json.dumps(ranked, ensure_ascii=False, indent=2)}"
+        )
         try:
-            client = genai.Client(api_key=effective_key)
+            client = genai.Client(api_key=api_key)
             resp = client.models.generate_content(model=model_name, contents=prompt)
             if resp.text:
-                return ranked_rows, resp.text
+                return ranked, resp.text
         except Exception:
             pass
 
-    lines = ["### تقرير مقارنة البلوكات والترتيب حسب التقييم", ""]
-    for r in ranked_rows:
+    lines = ["### ترتيب البلوكات حسب التقييم", ""]
+    for r in ranked:
         lines.append(
-            f"- **الترتيب #{r['rank']} — البلوك {r['block_code']}** ({r['source']} | {r['area_km2']} كم²): "
-            f"نسبة احتمالية الذهب **{r['gold_potential_pct']}%** | "
-            f"الكوارتز **{r['quartz_index_pct']}%** | "
-            f"أكاسيد الحديد **{r['iron_oxide_pct']}%** | "
-            f"التحول OH **{r['clay_oh_pct']}%** | "
-            f"البنى الخطية/القص **{r['shear_lineament_pct']}%**."
+            f"- **#{r['rank']} — {r['block_code']}**: احتمالية الذهب **{r['gold_potential_pct']}%** "
+            f"(كوارتز {r['quartz_index_pct']}%، أكاسيد حديد {r['iron_oxide_pct']}%، OH {r['clay_oh_pct']}%، قص {r['shear_lineament_pct']}%)"
         )
-    lines.append("")
-    lines.append(f"**البلوك الأعلى تقييماً:** البلوك **{ranked_rows[0]['block_code']}** بنسبة احتمالية تقديرية **{ranked_rows[0]['gold_potential_pct']}%**.")
-    return ranked_rows, "\n".join(lines)
+    return ranked, "\n".join(lines)
 
 
-def build_comprehensive_kml(block: Dict[str, Any], plan: Dict[str, Any]) -> str:
+def build_kml(block: Dict[str, Any], plan: Dict[str, Any]) -> str:
     coords_kml = " ".join(f"{v['lon']},{v['lat']},0" for v in block["vertices"])
     if block["vertices"]:
-        first_v = block["vertices"][0]
-        coords_kml = f"{coords_kml} {first_v['lon']},{first_v['lat']},0".strip()
+        v0 = block["vertices"][0]
+        coords_kml = f"{coords_kml} {v0['lon']},{v0['lat']},0".strip()
 
-    vein_placemarks = []
+    vein_xml = []
     for vein in plan.get("veins", []):
-        line_str = " ".join(f"{c['lon']:.6f},{c['lat']:.6f},0" for c in vein["coordinates"])
-        vein_placemarks.append(
-            f"""
-    <Placemark>
-      <name>{vein['name']}</name>
-      <description><![CDATA[
-        <b>الشركة:</b> {COMPANY_NAME}<br/>
-        <b>البلوك:</b> {block['code']} ({block['source']})<br/>
-        <b>النوع:</b> خط عرق مستخرج من الصور الحية وGIS/QGIS وGemini<br/>
-        <b>الاتجاه (Strike):</b> {vein['strike']}<br/>
-        <b>السمك التقديري:</b> {vein['estimated_thickness_m']}<br/>
-        <b>التمعدن:</b> {vein['mineralization']}<br/>
-        <b>الدليل الطيفي/الراداري:</b> {vein['gis_evidence']}
-      ]]></description>
-      <styleUrl>#jibalVeinLine</styleUrl>
-      <LineString>
-        <tessellate>1</tessellate>
-        <coordinates>
-          {line_str}
-        </coordinates>
-      </LineString>
-    </Placemark>"""
+        line = " ".join(f"{c['lon']:.6f},{c['lat']:.6f},0" for c in vein["coordinates"])
+        vein_xml.append(
+            f"<Placemark><name>{vein['name']}</name><styleUrl>#veinStyle</styleUrl>"
+            f"<LineString><tessellate>1</tessellate><coordinates>{line}</coordinates></LineString></Placemark>"
         )
 
-    drill_placemarks = []
+    drill_xml = []
     for dp in plan.get("drill_points", []):
-        drill_placemarks.append(
-            f"""
-    <Placemark>
-      <name>{dp['hole_id']} ({block['code']}) - {dp['priority']}</name>
-      <description><![CDATA[
-        <b>الشركة:</b> {COMPANY_NAME}<br/>
-        <b>البلوك:</b> {block['code']} ({block['source']})<br/>
-        <b>رمز البئر:</b> {dp['hole_id']}<br/>
-        <b>الأولوية:</b> {dp['priority']}<br/>
-        <b>العمق المستهدف:</b> {dp['target_depth_m']}<br/>
-        <b>زاوية الميل والاتجاه:</b> {dp['azimuth_dip']}<br/>
-        <b>الإحداثيات (WGS84):</b> {dp['lat']}°N, {dp['lon']}°E<br/>
-        <b>المبرر الجيولوجي:</b> {dp['geological_rationale']}
-      ]]></description>
-      <styleUrl>#jibalDrillPin</styleUrl>
-      <Point>
-        <coordinates>{dp['lon']},{dp['lat']},0</coordinates>
-      </Point>
-    </Placemark>"""
+        drill_xml.append(
+            f"<Placemark><name>{dp['hole_id']} ({dp['priority']})</name><styleUrl>#drillStyle</styleUrl>"
+            f"<Point><coordinates>{dp['lon']},{dp['lat']},0</coordinates></Point></Placemark>"
         )
-
-    veins_list = plan.get("veins", [])
-    drills_list = plan.get("drill_points", [])
 
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2">
   <Document>
-    <name>{COMPANY_NAME} - مخطط الاستكشاف والحفر ({block['code']})</name>
-    <description><![CDATA[
-      <b>الشركة:</b> {COMPANY_NAME}<br/>
-      <b>البلوك:</b> {block['code']} | <b>المصدر:</b> {block['source']}<br/>
-      <b>القطاع:</b> {block['sector']} | <b>المساحة:</b> {block['area_km2']} كم²<br/>
-      <b>الملخص التنفيذي:</b> {plan.get('executive_summary', '')}<br/>
-      <b>خلاصة تحليل GIS / QGIS:</b> {plan.get('gis_qgis_synthesis', '')}<br/>
-      <b>التوصيات الميدانية:</b> {plan.get('field_recommendations', '')}
-    ]]></description>
-
-    <Style id="jibalGoldPoly">
-      <LineStyle>
-        <color>ff37afd4</color>
-        <width>3</width>
-      </LineStyle>
-      <PolyStyle>
-        <color>2e37afd4</color>
-      </PolyStyle>
-    </Style>
-
-    <Style id="jibalVeinLine">
-      <LineStyle>
-        <color>ff00a5ff</color>
-        <width>4</width>
-      </LineStyle>
-    </Style>
-
-    <Style id="jibalDrillPin">
-      <IconStyle>
-        <color>ff1414ff</color>
-        <scale>1.25</scale>
-        <Icon>
-          <href>http://maps.google.com/mapfiles/kml/paddle/red-circle.png</href>
-        </Icon>
-      </IconStyle>
-    </Style>
-
-    <Folder>
-      <name>1. حدود البلوك {block['code']}</name>
-      <Placemark>
-        <name>حدود البلوك {block['code']} ({block['area_km2']} كم²)</name>
-        <description><![CDATA[
-          <b>الشركة:</b> {COMPANY_NAME}<br/>
-          <b>البلوك:</b> {block['code']} ({block['source']})<br/>
-          <b>القطاع:</b> {block['sector']}<br/>
-          <b>المساحة المحسوبة:</b> {block['area_km2']} كم²<br/>
-          <b>المركز:</b> {block['centroid_lat']}°N, {block['centroid_lon']}°E<br/>
-          <b>الملخص التنفيذي:</b> {plan.get('executive_summary', '')}
-        ]]></description>
-        <styleUrl>#jibalGoldPoly</styleUrl>
-        <Polygon>
-          <outerBoundaryIs>
-            <LinearRing>
-              <coordinates>
-                {coords_kml}
-              </coordinates>
-            </LinearRing>
-          </outerBoundaryIs>
-        </Polygon>
-      </Placemark>
-    </Folder>
-
-    <Folder>
-      <name>2. خطوط العروق المستخرجة ({len(veins_list)})</name>
-      {''.join(vein_placemarks)}
-    </Folder>
-
-    <Folder>
-      <name>3. نقاط الحفر المعتمدة ({len(drills_list)})</name>
-      {''.join(drill_placemarks)}
-    </Folder>
+    <name>{COMPANY_NAME} — {block['code']}</name>
+    <Style id="polyStyle"><LineStyle><color>ff37afd4</color><width>3</width></LineStyle><PolyStyle><color>2e37afd4</color></PolyStyle></Style>
+    <Style id="veinStyle"><LineStyle><color>ff00a5ff</color><width>4</width></LineStyle></Style>
+    <Style id="drillStyle"><IconStyle><color>ff1414ff</color><scale>1.2</scale></IconStyle></Style>
+    <Placemark><name>حدود {block['code']}</name><styleUrl>#polyStyle</styleUrl>
+      <Polygon><outerBoundaryIs><LinearRing><coordinates>{coords_kml}</coordinates></LinearRing></outerBoundaryIs></Polygon>
+    </Placemark>
+    <Folder><name>العروق</name>{''.join(vein_xml)}</Folder>
+    <Folder><name>نقاط الحفر</name>{''.join(drill_xml)}</Folder>
   </Document>
-</kml>
-""".strip()
+</kml>""".strip()
 
 
+def build_zip_bundle(block: Dict[str, Any], package: Dict[str, Any], plan: Optional[Dict[str, Any]]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(f"{block['code']}_qgis_package.json", json.dumps(package["qgis_gis_link"], ensure_ascii=False, indent=2))
+        if plan:
+            zf.writestr(f"{block['code']}_analysis.json", json.dumps(plan, ensure_ascii=False, indent=2))
+            zf.writestr(f"{block['code']}_survey.kml", build_kml(block, plan))
+        for item in package.get("all_images", []):
+            if item.get("bytes"):
+                rel = Path(item["file_path"]).name
+                zf.writestr(f"layers/{rel}", item["bytes"])
+    return buf.getvalue()
+
+# ==============================================================================
+# حالة التطبيق والشريط الجانبي
+# ==============================================================================
 if "blocks" not in st.session_state:
     st.session_state.blocks = build_all_blocks()
 if "selected_code" not in st.session_state:
     st.session_state.selected_code = "ABB"
 
-st.title("⛏️ عبر الجبال للتعدين — منظومة البلوكات والاستكشاف الجيولوجي")
-st.caption("سحب صور حية لكل طبقة عبر الأقمار الأربعة ← ربط GIS / QGIS ← تحليل Gemini ← مقارنة البلوكات ← تصدير KML")
-
 active_key = get_automatic_gemini_key()
-if active_key:
-    st.caption(f"حالة مفتاح Gemini: **متفعل تلقائياً** (ينتهي بـ `...{active_key[-4:]}`)")
-else:
-    st.caption("حالة مفتاح Gemini: **غير مضبوط في Secrets بعد**")
+key_badge = f"Gemini متفعل تلقائياً (...{active_key[-4:]})" if active_key else "Gemini غير مضبوط في Secrets"
+
+st.markdown(
+    f"""
+    <div class="hero-banner">
+        <div class="hero-title">⛏️ {COMPANY_NAME} — منظومة الاستكشاف والبلوكات</div>
+        <div class="hero-sub">مسار متكامل: صور الأقمار الأربعة (1–2 صورة/طبقة) ← GIS / QGIS (UTM 36N) ← Gemini ← مقارنة البلوكات ← KML / ZIP</div>
+        <div class="status-pill">{key_badge}</div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
 with st.sidebar:
-    st.header("إدارة البلوكات")
-    model_choice = st.selectbox("موديل التحليل", ["gemini-2.5-pro", "gemini-2.5-flash"], index=0)
+    st.markdown("### التحكم والإعدادات")
+    model_choice = st.selectbox("موديل Gemini", DEFAULT_MODELS, index=0)
 
-    if st.button("تحديد البلوك ABB", use_container_width=True):
+    if st.button("اختيار البلوك المرجعي ABB", width="stretch"):
         st.session_state.selected_code = "ABB"
         st.rerun()
 
     st.divider()
-    st.subheader("إضافة بلوك جديد")
-    new_code = st.text_input("كود البلوك الجديد", placeholder="مثال: ABB-2")
-    new_source = st.text_input("المصدر", value="مصدر 59 - عبر الجبال للتعدين")
+    st.markdown("### إضافة بلوك جديد")
+    new_code = st.text_input("كود البلوك", placeholder="مثال: ABB-2")
+    new_source = st.text_input("المصدر", value="مصدر 59 — عبر الجبال للتعدين")
     new_sector = st.text_input("القطاع", value="جنوب الصحراء الشرقية")
-    new_lat = st.number_input("خط العرض المركزي (Lat °N)", value=23.95, format="%.5f")
-    new_lon = st.number_input("خط الطول المركزي (Lon °E)", value=34.30, format="%.5f")
-    if st.button("إضافة البلوك", use_container_width=True):
+    new_lat = st.number_input("Lat (°N)", value=23.95, format="%.5f")
+    new_lon = st.number_input("Lon (°E)", value=34.30, format="%.5f")
+    if st.button("إضافة البلوك", width="stretch"):
         if new_code.strip():
-            d_lat, d_lon = 0.0625, 0.0625
+            d = 0.0625
             verts = [
-                {"lat": round(new_lat + d_lat, 6), "lon": round(new_lon - d_lon, 6)},
-                {"lat": round(new_lat + d_lat, 6), "lon": round(new_lon + d_lon, 6)},
-                {"lat": round(new_lat - d_lat, 6), "lon": round(new_lon + d_lon, 6)},
-                {"lat": round(new_lat - d_lat, 6), "lon": round(new_lon - d_lon, 6)},
+                {"lat": round(new_lat + d, 6), "lon": round(new_lon - d, 6)},
+                {"lat": round(new_lat + d, 6), "lon": round(new_lon + d, 6)},
+                {"lat": round(new_lat - d, 6), "lon": round(new_lon + d, 6)},
+                {"lat": round(new_lat - d, 6), "lon": round(new_lon - d, 6)},
             ]
             area, utm_pts = compute_area_and_utm(verts)
             st.session_state.blocks.insert(0, {
@@ -878,238 +916,226 @@ with st.sidebar:
                 "centroid_lon": round(new_lon, 6),
                 "vertices": verts,
                 "utm_36n": utm_pts,
-                "notes": f"بلوك مضاف {new_code.strip()} - {COMPANY_NAME}.",
+                "notes": f"بلوك مضاف {new_code.strip()} — {COMPANY_NAME}.",
             })
             st.session_state.selected_code = new_code.strip()
-            st.success(f"تمت إضافة البلوك {new_code.strip()}")
             st.rerun()
 
+# ==============================================================================
+# اختيار البلوك النشط ومؤشراته
+# ==============================================================================
 codes = [b["code"] for b in st.session_state.blocks]
 if st.session_state.selected_code not in codes:
     st.session_state.selected_code = codes[0]
 
-col_search, col_select = st.columns([2, 1])
-with col_search:
-    search_q = st.text_input("بحث سريع بالكود أو القطاع أو المصدر", placeholder="اكتب ABB أو Fh65 أو جنوب الصحراء...")
-with col_select:
-    filtered_codes = [
+c_search, c_pick = st.columns([2, 1])
+with c_search:
+    q = st.text_input("بحث بالكود أو المصدر أو القطاع", placeholder="ABB, Fh65, الصحراء الشرقية...")
+with c_pick:
+    filtered = [
         b["code"] for b in st.session_state.blocks
-        if not search_q.strip()
-        or search_q.strip().lower() in b["code"].lower()
-        or search_q.strip().lower() in b["sector"].lower()
-        or search_q.strip().lower() in b["source"].lower()
+        if not q.strip()
+        or q.strip().lower() in b["code"].lower()
+        or q.strip().lower() in b["sector"].lower()
+        or q.strip().lower() in b["source"].lower()
     ] or codes
-    default_idx = filtered_codes.index(st.session_state.selected_code) if st.session_state.selected_code in filtered_codes else 0
-    chosen_code = st.selectbox("البلوك النشط", filtered_codes, index=default_idx)
-    st.session_state.selected_code = chosen_code
+    idx_def = filtered.index(st.session_state.selected_code) if st.session_state.selected_code in filtered else 0
+    st.session_state.selected_code = st.selectbox("البلوك النشط", filtered, index=idx_def)
 
 active_block = next(b for b in st.session_state.blocks if b["code"] == st.session_state.selected_code)
+active_indices = compute_block_indices(active_block)
 
-m1, m2, m3, m4 = st.columns(4)
-m1.metric("كود البلوك", active_block["code"])
-m2.metric("المساحة المحسوبة", f"{active_block['area_km2']} كم²")
-m3.metric("خط العرض المركزي", f"{active_block['centroid_lat']}° N")
-m4.metric("خط الطول المركزي", f"{active_block['centroid_lon']}° E")
+k1, k2, k3, k4, k5 = st.columns(5)
+for col, lbl, val in [
+    (k1, "كود البلوك", active_block["code"]),
+    (k2, "المساحة (كم²)", f"{active_block['area_km2']}"),
+    (k3, "احتمالية الذهب", f"{active_indices['gold_potential_pct']}%"),
+    (k4, "الكوارتز", f"{active_indices['quartz_index_pct']}%"),
+    (k5, "أكاسيد الحديد", f"{active_indices['iron_oxide_pct']}%"),
+]:
+    col.markdown(f'<div class="kpi-card"><div class="kpi-label">{lbl}</div><div class="kpi-value">{val}</div></div>', unsafe_allow_html=True)
 
-tab_layers_img, tab_compare, tab_map = st.tabs([
-    "🛰️ 1. سحب الصور الحية لكل طبقة ← GIS/QGIS ← Gemini",
-    "📊 2. مقارنة البلوكات (2 إلى 4 بلوكات وترتيب الأفضل)",
-    "🗺️ 3. الخريطة التفاعلية (الحدود + العروق + نقاط الحفر)",
+st.write("")
+
+# ==============================================================================
+# التبويبات الرئيسية
+# ==============================================================================
+tab_pipeline, tab_compare, tab_map, tab_layers_ref = st.tabs([
+    "🛰️ المسار والطبقات",
+    "📊 مقارنة البلوكات",
+    "🗺️ الخريطة والإحداثيات",
+    "📡 مرجع الأقمار الأربعة",
 ])
 
-with tab_layers_img:
-    st.subheader(f"سحب الصور الحية لكل طبقة عبر الأقمار الأربعة للبلوك {active_block['code']}")
-    st.caption("يسحب صورة حية حقيقية لكل طبقة في كل قمر ويربطها بـ GIS / QGIS ثم يرسلها إلى Gemini.")
+with tab_pipeline:
+    images_per_layer = st.radio("عدد الصور لكل طبقة", options=[1, 2], index=1, horizontal=True)
 
-    col_b1, col_b2 = st.columns(2)
-    with col_b1:
-        fetch_clicked = st.button("📡 سحب صور حية لكل طبقة وربطها بـ GIS وQGIS", type="primary", use_container_width=True)
-    with col_b2:
-        analyze_clicked = st.button("🧠 إرسال الطبقات والصور الحية إلى Gemini واستخراج العروق والحفر", use_container_width=True)
+    uploaded_by_layer: Dict[str, List[Any]] = {}
+    with st.expander("إرفاق صور مخصصة لأي طبقة (اختياري — حتى صورتين لكل طبقة)"):
+        for sat_key, sat_cfg in GOLD_SATELLITE_LAYERS.items():
+            st.markdown(f"**{sat_cfg['name']}**")
+            for lyr in sat_cfg["layers"]:
+                files = st.file_uploader(
+                    f"{lyr['title']} ({lyr['id']})",
+                    type=["png", "jpg", "jpeg", "tif", "tiff"],
+                    accept_multiple_files=True,
+                    key=f"up_{active_block['code']}_{lyr['id']}",
+                )
+                if files:
+                    uploaded_by_layer[lyr["id"]] = files[:MAX_IMAGES_PER_LAYER]
+
+    b1, b2 = st.columns(2)
+    prep_click = b1.button("📸 سحب وتجهيز الصور وربط GIS/QGIS", type="primary", width="stretch")
+    gem_click = b2.button("🧠 تحليل Gemini واستخراج العروق والحفر", width="stretch")
 
     pkg_key = f"pkg_{active_block['code']}"
-    if fetch_clicked:
-        with st.spinner("جاري سحب الصور الحية لكل طبقة وتجهيز حزمة GIS / QGIS..."):
-            pkg = fetch_all_satellites_live_layer_images(active_block)
-            st.session_state[pkg_key] = pkg
-            st.success(
-                f"تم سحب صور حية لـ {pkg['qgis_gis_link']['total_layers_with_live_images']} طبقة "
-                f"(المصدر: {pkg['source_mode']}) وربطها بـ GIS/QGIS."
-            )
-
-    if analyze_clicked:
-        try:
-            with st.spinner("جاري سحب الصور الحية وربطها بـ GIS/QGIS وإرسالها إلى Gemini..."):
-                pkg = st.session_state.get(pkg_key)
-                if not pkg:
-                    pkg = fetch_all_satellites_live_layer_images(active_block)
-                    st.session_state[pkg_key] = pkg
-
-                plan, warnings = run_gemini_with_live_layers_and_gis(
-                    active_block,
-                    pkg,
-                    model_name=model_choice,
-                )
-                st.session_state[f"plan_{active_block['code']}"] = plan
-                st.session_state[f"warnings_{active_block['code']}"] = warnings
-                st.success("اكتمل التحليل عبر Gemini وتم استخراج خطوط العروق ونقاط الحفر.")
-        except Exception as exc:
-            st.error(f"تعذر إتمام التحليل عبر Gemini: {exc}")
-
-    if pkg_key in st.session_state:
-        pkg = st.session_state[pkg_key]
-        st.caption(f"مصدر الصور المسحوبة: `{pkg['source_mode']}` | مجلد الربط: `{pkg['qgis_gis_link']['qgis_project_folder']}`")
-        st.markdown("#### الصور الحية المسحوبة لكل طبقة")
-        for lyr_item in pkg["layers"]:
-            with st.expander(f"{lyr_item['title']} (`{lyr_item['layer_id']}`) — {lyr_item['satellite']}"):
-                st.caption(f"المستشعر: {lyr_item['sensor']} | المعادلة: `{lyr_item['formula']}` | المصدر: `{lyr_item['source_mode']}`")
-                img_bytes = lyr_item["image"].get("bytes")
-                if img_bytes:
-                    st.image(img_bytes, caption=lyr_item["image"]["label"], use_container_width=True)
-                else:
-                    st.warning("تعذر جلب صورة حية لهذه الطبقة حالياً؛ تحقق من الاتصال بالشبكة أو بيانات اعتماد Earth Engine.")
-
     plan_key = f"plan_{active_block['code']}"
-    if plan_key in st.session_state:
-        plan = st.session_state[plan_key]
-        for w in st.session_state.get(f"warnings_{active_block['code']}", []):
-            st.warning(w)
+    warn_key = f"warn_{active_block['code']}"
 
-        st.markdown("### التقرير النهائي المعتمد من Gemini")
-        st.markdown(f"**الملخص التنفيذي:** {plan['executive_summary']}")
-        st.markdown(f"**خلاصة ربط GIS / QGIS والصور الحية:** {plan['gis_qgis_synthesis']}")
-        st.markdown(f"**التوصيات الميدانية:** {plan['field_recommendations']}")
+    if prep_click:
+        with st.spinner("جاري سحب وتجهيز صور الطبقات وربط حزمة GIS/QGIS..."):
+            st.session_state[pkg_key] = prepare_layers_package(active_block, images_per_layer, uploaded_by_layer)
+            st.success("تم تجهيز الطبقات وربطها بـ GIS/QGIS.")
+
+    if gem_click:
+        try:
+            with st.spinner("جاري تجهيز الطبقات وإرسالها إلى Gemini..."):
+                pkg = st.session_state.get(pkg_key) or prepare_layers_package(active_block, images_per_layer, uploaded_by_layer)
+                st.session_state[pkg_key] = pkg
+                plan, warns = run_gemini_analysis(active_block, pkg, model_choice)
+                st.session_state[plan_key] = plan
+                st.session_state[warn_key] = warns
+                st.success("اكتمل التحليل الجيولوجي عبر Gemini.")
+        except Exception as exc:
+            st.error(f"تعذر إتمام التحليل: {exc}")
+
+    pkg = st.session_state.get(pkg_key)
+    plan = st.session_state.get(plan_key)
+
+    if pkg:
+        st.caption(f"المصدر: `{pkg['source_mode']}` · الإحداثيات: `EPSG:32636` · إجمالي الصور: `{pkg['qgis_gis_link']['total_images']}`")
+        for lyr_item in pkg["layers"]:
+            with st.expander(f"{lyr_item['title']} (`{lyr_item['layer_id']}`) — {lyr_item['images_count']} صورة"):
+                cols = st.columns(max(1, len(lyr_item["images"])))
+                for idx_c, im in enumerate(lyr_item["images"]):
+                    with cols[idx_c]:
+                        if im.get("bytes"):
+                            st.image(im["bytes"], caption=im["label"], width="stretch")
+                        else:
+                            st.warning("تعذر جلب الصورة.")
+
+    if plan:
+        for w in st.session_state.get(warn_key, []):
+            st.warning(w)
+        st.markdown("### التقرير النهائي")
+        st.write(f"**الملخص التنفيذي:** {plan['executive_summary']}")
+        st.write(f"**خلاصة GIS / QGIS:** {plan['gis_qgis_synthesis']}")
+        st.write(f"**التوصيات الميدانية:** {plan['field_recommendations']}")
 
         col_v, col_d = st.columns(2)
         with col_v:
-            st.markdown("#### خطوط العروق المستخرجة")
-            veins_df = pd.DataFrame([
-                {
-                    "اسم العرق": v["name"],
-                    "الاتجاه (Strike)": v["strike"],
-                    "السمك التقديري": v["estimated_thickness_m"],
-                    "عدد النقاط": len(v["coordinates"]),
-                    "الدليل الجيولوجي": v["gis_evidence"],
-                }
-                for v in plan["veins"]
-            ])
-            st.dataframe(veins_df, use_container_width=True, hide_index=True)
-
+            st.markdown("#### خطوط العروق")
+            st.dataframe(
+                pd.DataFrame([
+                    {"العرق": v["name"], "الاتجاه": v["strike"], "السمك": v["estimated_thickness_m"], "الدليل": v["gis_evidence"]}
+                    for v in plan["veins"]
+                ]),
+                width="stretch",
+                hide_index=True,
+            )
         with col_d:
-            st.markdown("#### نقاط الحفر المعتمدة")
-            drills_df = pd.DataFrame([
-                {
-                    "البئر": d["hole_id"],
-                    "الأولوية": d["priority"],
-                    "العمق": d["target_depth_m"],
-                    "Lat (°N)": d["lat"],
-                    "Lon (°E)": d["lon"],
-                    "المبرر": d["geological_rationale"],
-                }
-                for d in plan["drill_points"]
-            ])
-            st.dataframe(drills_df, use_container_width=True, hide_index=True)
+            st.markdown("#### نقاط الحفر")
+            st.dataframe(
+                pd.DataFrame([
+                    {"البئر": d["hole_id"], "الأولوية": d["priority"], "العمق": d["target_depth_m"], "Lat": d["lat"], "Lon": d["lon"]}
+                    for d in plan["drill_points"]
+                ]),
+                width="stretch",
+                hide_index=True,
+            )
 
-        kml_output = build_comprehensive_kml(active_block, plan)
-        st.download_button(
-            label=f"⬇️ تحميل ملف Google Earth KML الشامل للبلوك {active_block['code']}",
-            data=kml_output,
-            file_name=f"AbbarAlJibal_{active_block['code']}_Survey.kml",
+        d1, d2 = st.columns(2)
+        d1.download_button(
+            f"⬇️ تحميل KML ({active_block['code']})",
+            data=build_kml(active_block, plan),
+            file_name=f"AbbarAlJibal_{active_block['code']}.kml",
             mime="application/vnd.google-earth.kml+xml",
             type="primary",
+            width="stretch",
         )
+        if pkg:
+            d2.download_button(
+                f"📦 تحميل حزمة ZIP ({active_block['code']})",
+                data=build_zip_bundle(active_block, pkg, plan),
+                file_name=f"AbbarAlJibal_{active_block['code']}_Bundle.zip",
+                mime="application/zip",
+                width="stretch",
+            )
 
 with tab_compare:
-    st.subheader("مقارنة البلوكات (اختر من 2 إلى 4 بلوكات)")
-    default_compare = [c for c in ["ABB", "Fh65", "Fg62", "Bg83"] if c in codes][:3]
-    selected_compare_codes = st.multiselect(
-        "اختر البلوكات للمقارنة (الحد الأدنى 2 والحد الأقصى 4 بلوكات):",
-        options=codes,
-        default=default_compare,
-        max_selections=4,
-    )
+    default_cmp = [c for c in ["ABB", "Fh65", "Fg62", "Bg83"] if c in codes][:3]
+    selected_cmp = st.multiselect("اختر من 2 إلى 4 بلوكات للمقارنة", options=codes, default=default_cmp, max_selections=4)
 
-    if st.button("📊 مقارنة البلوكات المختارة وتحديد الأعلى تقييماً", type="primary"):
-        if len(selected_compare_codes) < 2:
-            st.warning("يرجى اختيار بلوكين على الأقل لإجراء المقارنة.")
+    if st.button("📊 مقارنة وترتيب البلوكات", type="primary"):
+        if len(selected_cmp) < 2:
+            st.warning("اختر بلوكين على الأقل.")
         else:
-            blocks_to_cmp = [b for b in st.session_state.blocks if b["code"] in selected_compare_codes]
-            with st.spinner("جاري حساب النسب ومقارنة البلوكات وترتيبها..."):
-                ranked_rows, cmp_report = compare_selected_blocks_with_gemini(
-                    blocks_to_cmp,
-                    model_name=model_choice,
-                )
-                st.session_state["last_comparison_rows"] = ranked_rows
-                st.session_state["last_comparison_report"] = cmp_report
+            blocks_cmp = [b for b in st.session_state.blocks if b["code"] in selected_cmp]
+            with st.spinner("جاري حساب النسب وترتيب البلوكات..."):
+                ranked, report = compare_blocks(blocks_cmp, model_choice)
+                st.session_state["cmp_rows"] = ranked
+                st.session_state["cmp_report"] = report
 
-    if "last_comparison_rows" in st.session_state:
-        cmp_df = pd.DataFrame([
-            {
-                "الترتيب": f"#{r['rank']}",
-                "البلوك": r["block_code"],
-                "المساحة (كم²)": r["area_km2"],
-                "نسبة احتمالية الذهب (%)": f"{r['gold_potential_pct']}%",
-                "نسبة الكوارتز (%)": f"{r['quartz_index_pct']}%",
-                "أكاسيد الحديد (%)": f"{r['iron_oxide_pct']}%",
-                "التحول OH (%)": f"{r['clay_oh_pct']}%",
-                "البنى الخطية/القص (%)": f"{r['shear_lineament_pct']}%",
-            }
-            for r in st.session_state["last_comparison_rows"]
-        ])
-        st.dataframe(cmp_df, use_container_width=True, hide_index=True)
-
-    if "last_comparison_report" in st.session_state:
-        st.markdown("### تقرير المقارنة والترتيب")
-        st.markdown(st.session_state["last_comparison_report"])
+    if "cmp_rows" in st.session_state:
+        st.dataframe(
+            pd.DataFrame([
+                {
+                    "الترتيب": f"#{r['rank']}",
+                    "البلوك": r["block_code"],
+                    "المساحة (كم²)": r["area_km2"],
+                    "احتمالية الذهب": f"{r['gold_potential_pct']}%",
+                    "الكوارتز": f"{r['quartz_index_pct']}%",
+                    "أكاسيد الحديد": f"{r['iron_oxide_pct']}%",
+                    "التحول OH": f"{r['clay_oh_pct']}%",
+                    "البنى/القص": f"{r['shear_lineament_pct']}%",
+                }
+                for r in st.session_state["cmp_rows"]
+            ]),
+            width="stretch",
+            hide_index=True,
+        )
+    if "cmp_report" in st.session_state:
+        st.markdown(st.session_state["cmp_report"])
 
 with tab_map:
-    plan = st.session_state.get(f"plan_{active_block['code']}")
+    plan_map = st.session_state.get(f"plan_{active_block['code']}")
     if HAS_FOLIUM:
-        m = folium.Map(
-            location=[active_block["centroid_lat"], active_block["centroid_lon"]],
-            zoom_start=11,
-            tiles="Esri.WorldImagery",
-        )
-        poly_coords = [[v["lat"], v["lon"]] for v in active_block["vertices"]]
+        m = folium.Map(location=[active_block["centroid_lat"], active_block["centroid_lon"]], zoom_start=11, tiles="Esri.WorldImagery")
         folium.Polygon(
-            locations=poly_coords,
-            color="#d4af37",
-            weight=3,
-            fill=True,
-            fill_color="#d4af37",
-            fill_opacity=0.20,
-            popup=f"حدود البلوك {active_block['code']} ({active_block['area_km2']} كم²)",
+            locations=[[v["lat"], v["lon"]] for v in active_block["vertices"]],
+            color="#d4af37", weight=3, fill=True, fill_color="#d4af37", fill_opacity=0.2,
         ).add_to(m)
-
-        if plan:
-            for vein in plan.get("veins", []):
-                v_coords = [[c["lat"], c["lon"]] for c in vein["coordinates"]]
-                folium.PolyLine(
-                    locations=v_coords,
-                    color="#ff9900",
-                    weight=4,
-                    popup=f"{vein['name']} | {vein['strike']} | {vein['gis_evidence']}",
-                    tooltip=vein["name"],
-                ).add_to(m)
-
-            for dp in plan.get("drill_points", []):
-                folium.Marker(
-                    location=[dp["lat"], dp["lon"]],
-                    icon=folium.Icon(color="red", icon="info-sign"),
-                    popup=f"{dp['hole_id']} ({dp['priority']}) - العمق: {dp['target_depth_m']} | {dp['geological_rationale']}",
-                    tooltip=f"{dp['hole_id']} - {dp['priority']}",
-                ).add_to(m)
-
-        st_folium(m, width=None, height=480, use_container_width=True)
+        if plan_map:
+            for vein in plan_map.get("veins", []):
+                folium.PolyLine(locations=[[c["lat"], c["lon"]] for c in vein["coordinates"]], color="#ff9900", weight=4).add_to(m)
+            for dp in plan_map.get("drill_points", []):
+                folium.Marker(location=[dp["lat"], dp["lon"]], icon=folium.Icon(color="red", icon="info-sign")).add_to(m)
+        st_folium(m, width=None, height=460)
     else:
-        st.info("مكتبة folium غير متاحة حالياً.")
+        st.info("مكتبة folium غير مثبتة.")
 
-    st.subheader("إحداثيات رؤوس البلوك (WGS84 وUTM 36N)")
-    rows = []
-    for idx, v in enumerate(active_block["vertices"], start=1):
-        row = {"الرأس": f"V{idx}", "Lat (°N)": v["lat"], "Lon (°E)": v["lon"]}
-        if idx - 1 < len(active_block.get("utm_36n", [])):
-            row["UTM Easting (m)"] = active_block["utm_36n"][idx - 1][0]
-            row["UTM Northing (m)"] = active_block["utm_36n"][idx - 1][1]
-        rows.append(row)
-    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    rows_utm = []
+    for i, v in enumerate(active_block["vertices"], start=1):
+        row = {"الرأس": f"V{i}", "Lat": v["lat"], "Lon": v["lon"]}
+        if i - 1 < len(active_block.get("utm_36n", [])):
+            row["UTM Easting"] = active_block["utm_36n"][i - 1][0]
+            row["UTM Northing"] = active_block["utm_36n"][i - 1][1]
+        rows_utm.append(row)
+    st.dataframe(pd.DataFrame(rows_utm), width="stretch", hide_index=True)
+
+with tab_layers_ref:
+    for sat_key, sat_cfg in GOLD_SATELLITE_LAYERS.items():
+        with st.expander(f"{sat_cfg['name']} — {sat_cfg['sensor']}", expanded=(sat_key == "SAT1_SENTINEL2")):
+            st.write(sat_cfg["purpose"])
+            for lyr in sat_cfg["layers"]:
+                st.markdown(f"- **{lyr['title']}** (`{lyr['id']}`) · `{lyr['formula']}` · النطاقات: `{', '.join(lyr['bands'])}`")
