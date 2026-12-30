@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-منظومة عبر الجبال للتعدين — ملف app.py الكامل والمحدّث
-Temporal GEE / Satellite Fetch → Multi-Engine GIS Overlay → Gemini Synthesis → Map / KML / ZIP
+منظومة عبر الجبال للتعدين — سحب قديم وحديث تلقائي ← RS/GIS ← Gemini ← خريطة/KML/ZIP
 """
 
 import io
@@ -10,6 +9,7 @@ import math
 import os
 import re
 import zipfile
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.request import Request, urlopen
@@ -52,17 +52,15 @@ except ImportError:
     HAS_GENAI = False
 
 COMPANY_NAME = "شركة عبر الجبال للتعدين"
-MAX_IMAGES_PER_LAYER = 2
+IMAGES_PER_LAYER = 2  # دائماً: صورة قديمة + صورة حديثة
 GEMINI_MODELS = [
-    "gemini-3.8-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
     "gemini-2.5-pro",
 ]
 
 st.set_page_config(
-    page_title=f"{COMPANY_NAME} — منظومة الاستكشاف الزمني وGIS",
+    page_title=f"{COMPANY_NAME} — RS/GIS والاستكشاف الزمني",
     page_icon="⛏️",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -111,18 +109,8 @@ st.markdown(
         margin-bottom: 12px;
     }
 
-    .hero-title {
-        font-size: 1.35rem;
-        font-weight: 800;
-        color: #f7d774;
-        margin: 0;
-    }
-
-    .hero-meta {
-        font-size: 0.85rem;
-        color: #d6cfc0;
-        margin-top: 4px;
-    }
+    .hero-title { font-size: 1.35rem; font-weight: 800; color: #f7d774; margin: 0; }
+    .hero-meta { font-size: 0.85rem; color: #d6cfc0; margin-top: 4px; }
 
     .kpi-card {
         background: rgba(18, 20, 26, 0.92);
@@ -204,9 +192,6 @@ RAW_CODES: List[str] = [
 ]
 
 
-# ==============================================================================
-# تنظيف المفاتيح وتشخيص Secrets وربط Earth Engine
-# ==============================================================================
 def _clean_secret(val: Any) -> str:
     if val is None:
         return ""
@@ -220,7 +205,6 @@ def _clean_secret(val: Any) -> str:
 
 def inspect_secrets_and_key() -> Dict[str, Any]:
     candidates = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "gemini_api_key", "google_api_key"]
-    secrets_readable = False
     secrets_keys: List[str] = []
     secrets_error = ""
     found_key = ""
@@ -228,15 +212,12 @@ def inspect_secrets_and_key() -> Dict[str, Any]:
     try:
         secrets_obj = st.secrets
         secrets_keys = list(secrets_obj.keys())
-        secrets_readable = True
-
         for k in candidates:
             if k in secrets_obj:
                 cleaned = _clean_secret(secrets_obj[k])
                 if cleaned:
                     found_key = cleaned
                     break
-
         if not found_key:
             for _, val in secrets_obj.items():
                 if isinstance(val, dict):
@@ -258,12 +239,7 @@ def inspect_secrets_and_key() -> Dict[str, Any]:
                 found_key = cleaned
                 break
 
-    return {
-        "key": found_key,
-        "secrets_readable": secrets_readable,
-        "secrets_keys": secrets_keys,
-        "secrets_error": secrets_error,
-    }
+    return {"key": found_key, "secrets_keys": secrets_keys, "secrets_error": secrets_error}
 
 
 def get_gemini_key() -> str:
@@ -275,11 +251,7 @@ def init_ee_client() -> Tuple[bool, str]:
     if not HAS_EE:
         return False, "EE_LIB_MISSING"
     try:
-        raw = None
-        if "EE_SERVICE_ACCOUNT_JSON" in st.secrets:
-            raw = st.secrets["EE_SERVICE_ACCOUNT_JSON"]
-        elif os.environ.get("EE_SERVICE_ACCOUNT_JSON"):
-            raw = os.environ.get("EE_SERVICE_ACCOUNT_JSON")
+        raw = st.secrets["EE_SERVICE_ACCOUNT_JSON"] if "EE_SERVICE_ACCOUNT_JSON" in st.secrets else os.environ.get("EE_SERVICE_ACCOUNT_JSON")
         if not raw:
             return False, "NO_SERVICE_ACCOUNT"
         sa = json.loads(raw) if isinstance(raw, str) else dict(raw)
@@ -294,9 +266,6 @@ def init_ee_client() -> Tuple[bool, str]:
         return False, f"EE_FALLBACK ({type(exc).__name__})"
 
 
-# ==============================================================================
-# البلوكات والإحداثيات (EPSG:32636)
-# ==============================================================================
 def build_vertices_from_code(code: str) -> List[Dict[str, float]]:
     clean = code.strip().replace(" ", "")
     if len(clean) >= 3 and clean[0].isalpha() and clean[1].isalpha():
@@ -369,9 +338,6 @@ def build_all_blocks() -> List[Dict[str, Any]]:
     return blocks
 
 
-# ==============================================================================
-# السحب الزمني (GEE متعدد السنوات + بديل Esri)
-# ==============================================================================
 def _latlon_to_tile_xy(lat: float, lon: float, zoom: int) -> Tuple[int, int]:
     lat_rad = math.radians(lat)
     n = 2.0 ** zoom
@@ -405,8 +371,8 @@ def fetch_temporal_composite_cached(
                 img = col.filter(ee.Filter.lt("CLOUD_COVER", 25)).select(["SR_B6", "SR_B5", "SR_B4"]).median().clip(geom)
                 vis = {"min": 5000, "max": 25000}
             url = img.getThumbURL({"region": geom, "dimensions": 512, "format": "png", **vis})
-            req = Request(url, headers={"User-Agent": "AbbarAlJibalMining/4.0"})
-            with urlopen(req, timeout=25) as resp:
+            req = Request(url, headers={"User-Agent": "AbbarAlJibalMining/5.0"})
+            with urlopen(req, timeout=20) as resp:
                 data = resp.read()
             if data:
                 return data, f"GEE:{collection_id.split('/')[-1]} ({start_date[:4]}-{end_date[:4]})"
@@ -433,8 +399,8 @@ def fetch_temporal_composite_cached(
         for c_idx, x in enumerate(range(x0, x0 + 2)):
             url = f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zoom}/{y}/{x}"
             try:
-                req = Request(url, headers={"User-Agent": "AbbarAlJibalMining/4.0"})
-                with urlopen(req, timeout=12) as resp:
+                req = Request(url, headers={"User-Agent": "AbbarAlJibalMining/5.0"})
+                with urlopen(req, timeout=10) as resp:
                     tile = Image.open(io.BytesIO(resp.read())).convert("RGB")
                 canvas.paste(tile, (c_idx * 256, r_idx * 256))
                 ok = True
@@ -447,12 +413,13 @@ def fetch_temporal_composite_cached(
     return out.getvalue(), f"ESRI_FALLBACK ({ee_status})"
 
 
-def style_layer_image(base_bytes: bytes, layer_id: str, variant_idx: int) -> bytes:
+def style_layer_image(base_bytes: bytes, layer_id: str, period_tag: str, max_side: int = 512) -> bytes:
     if not base_bytes or not HAS_PIL:
         return base_bytes
     img = Image.open(io.BytesIO(base_bytes)).convert("RGB")
-    w, h = img.size
-    if variant_idx == 2:
+    img.thumbnail((max_side, max_side))
+    if period_tag == "old":
+        w, h = img.size
         img = ImageOps.mirror(img.crop((int(w * 0.08), int(h * 0.08), int(w * 0.92), int(h * 0.92))).resize((w, h)))
     arr = np.asarray(img, dtype=np.float32) / 255.0
     if "QUARTZ" in layer_id:
@@ -466,9 +433,10 @@ def style_layer_image(base_bytes: bytes, layer_id: str, variant_idx: int) -> byt
         out = np.stack([np.clip(gray * 0.85, 0, 1), np.clip(gray * 1.05, 0, 1), np.clip(gray * 1.20, 0, 1)], axis=-1)
     else:
         out = arr
-    styled = ImageEnhance.Contrast(Image.fromarray((out * 255.0).astype(np.uint8), mode="RGB")).enhance(1.16 if variant_idx == 1 else 1.28)
+    factor = 1.08 if period_tag == "old" else 1.22
+    styled = ImageEnhance.Contrast(Image.fromarray((out * 255.0).astype(np.uint8), mode="RGB")).enhance(factor)
     buf = io.BytesIO()
-    styled.save(buf, format="PNG")
+    styled.save(buf, format="JPEG", quality=85)
     return buf.getvalue()
 
 
@@ -476,10 +444,8 @@ def prepare_temporal_package(
     block: Dict[str, Any],
     period_a: Tuple[str, str],
     period_b: Tuple[str, str],
-    images_per_layer: int,
     uploaded_by_layer: Dict[str, List[Any]],
 ) -> Dict[str, Any]:
-    safe_count = max(1, min(MAX_IMAGES_PER_LAYER, int(images_per_layer)))
     base_dir = Path("satellite_layers_data") / block["code"]
     base_dir.mkdir(parents=True, exist_ok=True)
     verts_json = json.dumps(block["vertices"], ensure_ascii=False)
@@ -502,28 +468,30 @@ def prepare_temporal_package(
 
         for lyr in sat_cfg["layers"]:
             lyr_id = lyr["id"]
-            user_files = (uploaded_by_layer.get(lyr_id) or [])[:MAX_IMAGES_PER_LAYER]
+            user_files = (uploaded_by_layer.get(lyr_id) or [])[:IMAGES_PER_LAYER]
             imgs: List[Dict[str, Any]] = []
 
             if user_files:
                 for idx, f in enumerate(user_files, start=1):
                     raw = f.getvalue()
-                    ext = Path(f.name).suffix.lower() or ".png"
+                    ext = Path(f.name).suffix.lower() or ".jpg"
                     p = sat_dir / f"{lyr_id}_u{idx}{ext}"
                     p.write_bytes(raw)
-                    rec = {"label": f"{lyr_id} #{idx} (مرفوعة)", "file_path": str(p), "bytes": raw, "mime_type": f.type or "image/png"}
+                    rec = {"label": f"{lyr_id} #{idx} (مرفوعة)", "file_path": str(p), "bytes": raw, "mime_type": f.type or "image/jpeg"}
                     imgs.append(rec)
                     all_imgs.append(rec)
             else:
-                candidates = [img_b, img_a] if safe_count == 2 else [img_b or img_a]
-                for v_idx in range(1, safe_count + 1):
-                    src_bytes = candidates[v_idx - 1] or img_a or img_b
-                    styled = style_layer_image(src_bytes, lyr_id, v_idx)
-                    p = sat_dir / f"{lyr_id}_t{v_idx}.png"
+                # دائماً: 1) صورة قديمة، 2) صورة حديثة
+                pairs = [
+                    ("old", f"قديم ({period_a[0][:4]}-{period_a[1][:4]})", img_a or img_b),
+                    ("new", f"حديث ({period_b[0][:4]}-{period_b[1][:4]})", img_b or img_a),
+                ]
+                for tag_key, tag_lbl, src_bytes in pairs:
+                    styled = style_layer_image(src_bytes, lyr_id, tag_key)
+                    p = sat_dir / f"{lyr_id}_{tag_key}.jpg"
                     if styled:
                         p.write_bytes(styled)
-                    tag = "الفترة الحديثة" if v_idx == 1 else "مقارنة سابقة"
-                    rec = {"label": f"{lyr_id} · {tag}", "file_path": str(p), "bytes": styled, "mime_type": "image/png"}
+                    rec = {"label": f"{lyr_id} · {tag_lbl}", "file_path": str(p), "bytes": styled, "mime_type": "image/jpeg"}
                     imgs.append(rec)
                     all_imgs.append(rec)
 
@@ -546,9 +514,6 @@ def prepare_temporal_package(
     }
 
 
-# ==============================================================================
-# محركات التحليل GIS قبل Gemini
-# ==============================================================================
 def _image_signal_stats(img_bytes: bytes) -> Tuple[float, float]:
     if not img_bytes or not HAS_PIL:
         return 0.5, 0.2
@@ -584,18 +549,10 @@ def run_gis_engines(block: Dict[str, Any], package: Dict[str, Any]) -> Dict[str,
         "temporal_change_pct": temporal_score,
         "weighted_overlay_pct": overlay_score,
         "engines_in_agreement": f"{agreement_count}/3",
-        "quartz_index_pct": quartz_pct,
-        "iron_oxide_pct": iron_pct,
-        "clay_oh_pct": clay_pct,
-        "shear_lineament_pct": sar_score,
-        "gold_potential_pct": overlay_score,
-        "disclaimer": "مؤشر توافق استكشافي مبني على GIS والزمن؛ لا يغني عن العينات والحفر المخبري.",
+        "disclaimer": "مؤشر توافق استكشافي مبني على RS/GIS والزمن؛ لا يغني عن العينات والحفر المخبري.",
     }
 
 
-# ==============================================================================
-# التحقق المكاني وتحليل Gemini النهائي
-# ==============================================================================
 def validate_spatial_plan(block: Dict[str, Any], plan: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
     warnings: List[str] = []
     verts = block["vertices"]
@@ -629,7 +586,6 @@ def validate_spatial_plan(block: Dict[str, Any], plan: Dict[str, Any]) -> Tuple[
                 "name": v.get("name", f"عرق {idx}"),
                 "strike": v.get("strike", "NW-SE"),
                 "estimated_thickness_m": v.get("estimated_thickness_m", "2.0 م"),
-                "gis_evidence": v.get("gis_evidence", ""),
                 "coordinates": coords,
             })
 
@@ -642,7 +598,6 @@ def validate_spatial_plan(block: Dict[str, Any], plan: Dict[str, Any]) -> Tuple[
             "target_depth_m": d.get("target_depth_m", "70 م"),
             "lat": d_lat,
             "lon": d_lon,
-            "geological_rationale": d.get("geological_rationale", ""),
         })
 
     return {
@@ -654,6 +609,31 @@ def validate_spatial_plan(block: Dict[str, Any], plan: Dict[str, Any]) -> Tuple[
     }, warnings
 
 
+def _call_gemini_once(api_key: str, model_id: str, payload: str, sample_imgs: List[Dict[str, Any]]) -> Dict[str, Any]:
+    client = genai.Client(api_key=api_key)
+    contents: List[Any] = [payload]
+    for im in sample_imgs:
+        if im.get("bytes"):
+            contents.append(types.Part.from_bytes(data=im["bytes"], mime_type=im.get("mime_type", "image/jpeg")))
+    resp = client.models.generate_content(
+        model=model_id,
+        contents=contents,
+        config=types.GenerateContentConfig(
+            system_instruction=(
+                f"أنت كبير جيولوجيين ومراجع نهائي لصالح {COMPANY_NAME}. "
+                "اعتمد على قرار RS/GIS والمقارنة الزمنية (قديم/حديث) واكتب تقريراً مختصراً وواضحاً "
+                "مع خطوط عروق ونقاط حفر داخل حدود البلوك بصيغة JSON صالحة."
+            ),
+            response_mime_type="application/json",
+            temperature=0.1,
+        ),
+    )
+    txt = (resp.text or "").strip()
+    if txt.startswith("```"):
+        txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt, flags=re.DOTALL).strip()
+    return json.loads(txt)
+
+
 def run_gemini_final_synthesis(
     block: Dict[str, Any],
     package: Dict[str, Any],
@@ -663,82 +643,31 @@ def run_gemini_final_synthesis(
     if not HAS_GENAI or not api_key:
         raise ValueError("مفتاح GEMINI_API_KEY غير مضبوط في Streamlit Secrets أو البيئة.")
 
-    schema = {
-        "type": "OBJECT",
-        "properties": {
-            "executive_summary": {"type": "STRING"},
-            "gis_synthesis": {"type": "STRING"},
-            "field_recommendations": {"type": "STRING"},
-            "veins": {
-                "type": "ARRAY",
-                "items": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "name": {"type": "STRING"},
-                        "strike": {"type": "STRING"},
-                        "estimated_thickness_m": {"type": "STRING"},
-                        "gis_evidence": {"type": "STRING"},
-                        "coordinates": {
-                            "type": "ARRAY",
-                            "items": {"type": "OBJECT", "properties": {"lat": {"type": "NUMBER"}, "lon": {"type": "NUMBER"}}, "required": ["lat", "lon"]},
-                        },
-                    },
-                    "required": ["name", "strike", "estimated_thickness_m", "gis_evidence", "coordinates"],
-                },
-            },
-            "drill_points": {
-                "type": "ARRAY",
-                "items": {
-                    "type": "OBJECT",
-                    "properties": {
-                        "hole_id": {"type": "STRING"},
-                        "priority": {"type": "STRING"},
-                        "target_depth_m": {"type": "STRING"},
-                        "lat": {"type": "NUMBER"},
-                        "lon": {"type": "NUMBER"},
-                        "geological_rationale": {"type": "STRING"},
-                    },
-                    "required": ["hole_id", "priority", "target_depth_m", "lat", "lon", "geological_rationale"],
-                },
-            },
-        },
-        "required": ["executive_summary", "gis_synthesis", "field_recommendations", "veins", "drill_points"],
-    }
-
+    # إرسال عينة قديمة وحديثة فقط لتجنب التعليق والـ timeout
+    sample_imgs = [im for im in package.get("all_images", []) if im.get("bytes")][:6]
     payload = (
         f"البلوك: {block['code']} | القطاع: {block['sector']} | المساحة: {block['area_km2']} كم²\n"
         f"الحدود (WGS84): {json.dumps(block['vertices'], ensure_ascii=False)}\n"
-        f"قرار محركات GIS والزمن (إلزامي): {json.dumps(gis_decision, ensure_ascii=False, indent=2)}"
+        f"قرار RS/GIS والزمن: {json.dumps(gis_decision, ensure_ascii=False)}\n"
+        "أعد JSON بالمفاتيح: executive_summary, gis_synthesis, field_recommendations, "
+        "veins (array of {name, strike, estimated_thickness_m, coordinates:[{lat,lon}]}), "
+        "drill_points (array of {hole_id, priority, target_depth_m, lat, lon})."
     )
-    contents: List[Any] = [payload]
-    for im in package.get("all_images", [])[:8]:
-        if im.get("bytes"):
-            contents.append(types.Part.from_bytes(data=im["bytes"], mime_type=im.get("mime_type", "image/png")))
 
-    client = genai.Client(api_key=api_key)
-    last_err: Optional[Exception] = None
-    for model_id in GEMINI_MODELS:
-        try:
-            resp = client.models.generate_content(
-                model=model_id,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    system_instruction=(
-                        f"أنت كبير جيولوجيين ومراجع نهائي لصالح {COMPANY_NAME}. "
-                        "اعتمد على قرار محركات GIS والزمن المرفق أولاً ثم اكتب التقرير النهائي، "
-                        "واستخرج خطوط العروق ونقاط الحفر داخل حدود البلوك بدقة."
-                    ),
-                    response_mime_type="application/json",
-                    response_schema=schema,
-                    temperature=0.1,
-                ),
-            )
-            plan, warns = validate_spatial_plan(block, json.loads(resp.text))
-            return plan, warns, model_id
-        except Exception as exc:
-            last_err = exc
-            continue
-    raise RuntimeError(f"تعذر تشغيل Gemini على أي موديل متاح: {last_err}")
+    errors: List[str] = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for model_id in GEMINI_MODELS:
+            try:
+                fut = pool.submit(_call_gemini_once, api_key, model_id, payload, sample_imgs)
+                raw = fut.result(timeout=45)
+                plan, warns = validate_spatial_plan(block, raw)
+                return plan, warns, model_id
+            except FutureTimeout:
+                errors.append(f"{model_id}: timeout")
+            except Exception as exc:
+                errors.append(f"{model_id}: {type(exc).__name__}")
+
+    raise RuntimeError("تعذر إخراج التقرير في الوقت المحدد (" + " | ".join(errors) + ")")
 
 
 def compare_blocks_ranked(
@@ -748,7 +677,7 @@ def compare_blocks_ranked(
 ) -> Tuple[List[Dict[str, Any]], str]:
     rows = []
     for b in blocks_subset:
-        pkg = prepare_temporal_package(b, period_a, period_b, 1, {})
+        pkg = prepare_temporal_package(b, period_a, period_b, {})
         gis = run_gis_engines(b, pkg)
         rows.append({
             "block_code": b["code"],
@@ -763,21 +692,12 @@ def compare_blocks_ranked(
     for i, r in enumerate(ranked, start=1):
         r["rank"] = i
 
-    api_key = get_gemini_key()
-    if HAS_GENAI and api_key:
-        prompt = f"رتب البلوكات التالية من الأعلى تقييماً للأدنى لصالح {COMPANY_NAME} واذكر نسب GIS والزمن وسبب تفوق الأول:\n{json.dumps(ranked, ensure_ascii=False, indent=2)}"
-        client = genai.Client(api_key=api_key)
-        for m_id in GEMINI_MODELS:
-            try:
-                resp = client.models.generate_content(model=m_id, contents=prompt)
-                if resp.text:
-                    return ranked, resp.text
-            except Exception:
-                continue
-
-    lines = ["### ترتيب البلوكات حسب محركات GIS والزمن", ""]
+    lines = ["### ترتيب البلوكات حسب RS/GIS والمقارنة الزمنية", ""]
     for r in ranked:
-        lines.append(f"- **#{r['rank']} {r['block_code']}**: توافق **{r['overlay_pct']}%** (طيفي {r['spectral_pct']}% · رادار {r['sar_pct']}% · زمني {r['temporal_pct']}%)")
+        lines.append(
+            f"- **#{r['rank']} {r['block_code']}**: توافق **{r['overlay_pct']}%** "
+            f"(طيفي {r['spectral_pct']}% · رادار {r['sar_pct']}% · زمني {r['temporal_pct']}%)"
+        )
     return ranked, "\n".join(lines)
 
 
@@ -798,7 +718,7 @@ def build_kml(block: Dict[str, Any], plan: Dict[str, Any], gis: Optional[Dict[st
     )
     score_txt = f"Overlay: {gis['weighted_overlay_pct']}%" if gis else ""
     return f"""<?xml version="1.0" encoding="UTF-8"?>
-<kml xmlns="http://www.opengis.net/kml/2.2">
+<kml xmlns="[http://www.opengis.net/kml/2.2](http://www.opengis.net/kml/2.2)">
   <Document>
     <name>{COMPANY_NAME} — {block['code']} ({score_txt})</name>
     <Placemark><name>حدود {block['code']}</name><Polygon><outerBoundaryIs><LinearRing><coordinates>{coords_kml}</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>
@@ -822,9 +742,6 @@ def build_zip_bundle(block: Dict[str, Any], pkg: Dict[str, Any], gis: Optional[D
     return buf.getvalue()
 
 
-# ==============================================================================
-# حالة التطبيق والشريط الجانبي الخفيف
-# ==============================================================================
 if "blocks" not in st.session_state:
     st.session_state.blocks = build_all_blocks()
 if "selected_code" not in st.session_state:
@@ -848,34 +765,30 @@ with st.sidebar:
     if secret_diag["key"]:
         st.caption(f"المفتاح: متفعل (...{secret_diag['key'][-4:]})")
     elif secret_diag["secrets_error"]:
-        st.caption(f"تنبيه Secrets: خطأ قراءة ({secret_diag['secrets_error']})")
-    else:
-        st.caption(f"مفاتيح Secrets المقروءة: {', '.join(secret_diag['secrets_keys']) or 'لا يوجد'}")
+        st.caption(f"تنبيه Secrets: {secret_diag['secrets_error']}")
 
-    st.markdown("**المقارنة الزمنية (GEE)**")
-    yr_a = st.selectbox("فترة سابقة", ["2018-01-01 to 2020-12-31", "2020-01-01 to 2022-12-31"], index=1)
+    st.markdown("**المقارنة الزمنية (قديم ← حديث)**")
+    yr_a = st.selectbox("فترة قديمة", ["2018-01-01 to 2020-12-31", "2020-01-01 to 2022-12-31"], index=1)
     yr_b = st.selectbox("فترة حديثة", ["2023-01-01 to 2025-12-31", "2024-01-01 to 2026-12-31"], index=1)
     period_a = tuple(yr_a.split(" to "))
     period_b = tuple(yr_b.split(" to "))
-
-    images_per_layer = st.radio("صور/طبقة", [1, 2], index=1, horizontal=True)
 
     pkg_key = f"pkg_{active_block['code']}"
     gis_key = f"gis_{active_block['code']}"
     plan_key = f"plan_{active_block['code']}"
     warn_key = f"warn_{active_block['code']}"
 
-    if st.button("سحب زمني + GIS", type="primary", width="stretch"):
-        with st.spinner("سحب الطبقات وتشغيل محركات GIS..."):
-            pkg = prepare_temporal_package(active_block, period_a, period_b, images_per_layer, uploaded_by_layer)
+    if st.button("سحب قديم/حديث + RS/GIS", type="primary", width="stretch"):
+        with st.spinner("سحب الصور القديمة والحديثة وتشغيل RS/GIS..."):
+            pkg = prepare_temporal_package(active_block, period_a, period_b, uploaded_by_layer)
             gis = run_gis_engines(active_block, pkg)
             st.session_state[pkg_key] = pkg
             st.session_state[gis_key] = gis
 
     if st.button("تقرير Gemini النهائي", width="stretch"):
         try:
-            with st.spinner("إرسال قرار GIS والصور إلى Gemini..."):
-                pkg = st.session_state.get(pkg_key) or prepare_temporal_package(active_block, period_a, period_b, images_per_layer, uploaded_by_layer)
+            with st.spinner("إرسال قرار RS/GIS والصور إلى Gemini..."):
+                pkg = st.session_state.get(pkg_key) or prepare_temporal_package(active_block, period_a, period_b, uploaded_by_layer)
                 gis = st.session_state.get(gis_key) or run_gis_engines(active_block, pkg)
                 plan, warns, used_m = run_gemini_final_synthesis(active_block, pkg, gis)
                 st.session_state[pkg_key] = pkg
@@ -883,6 +796,7 @@ with st.sidebar:
                 st.session_state[plan_key] = plan
                 st.session_state[warn_key] = warns
                 st.session_state[f"m_{active_block['code']}"] = used_m
+                st.rerun()
         except Exception as exc:
             st.error(str(exc))
 
@@ -906,7 +820,7 @@ with st.sidebar:
                     key=f"up_{active_block['code']}_{lyr['id']}",
                 )
                 if files:
-                    uploaded_by_layer[lyr["id"]] = files[:MAX_IMAGES_PER_LAYER]
+                    uploaded_by_layer[lyr["id"]] = files[:IMAGES_PER_LAYER]
 
     with st.expander("إضافة بلوك"):
         n_code = st.text_input("الكود", placeholder="ABB-2")
@@ -934,9 +848,6 @@ with st.sidebar:
             st.session_state.selected_code = n_code.strip()
             st.rerun()
 
-# ==============================================================================
-# الواجهة الرئيسية: خريطة ثابتة + قرار GIS + تقرير Gemini + مقارنة البلوكات
-# ==============================================================================
 ee_ok, ee_status = init_ee_client()
 key_val = secret_diag["key"]
 used_m = st.session_state.get(f"m_{active_block['code']}", GEMINI_MODELS[0])
@@ -954,7 +865,7 @@ st.markdown(
 
 gis = st.session_state.get(gis_key)
 if not gis:
-    dummy_pkg = prepare_temporal_package(active_block, period_a, period_b, 1, {})
+    dummy_pkg = prepare_temporal_package(active_block, period_a, period_b, {})
     gis = run_gis_engines(active_block, dummy_pkg)
 
 c1, c2, c3, c4, c5 = st.columns(5)
@@ -989,7 +900,7 @@ else:
 if plan:
     for w in st.session_state.get(warn_key, []):
         st.warning(w)
-    st.markdown('<div class="rtl-box"><h3>التقرير النهائي (GIS + الزمن ← Gemini)</h3></div>', unsafe_allow_html=True)
+    st.markdown('<div class="rtl-box"><h3>التقرير النهائي (RS/GIS + الزمن ← Gemini)</h3></div>', unsafe_allow_html=True)
     st.write(plan["executive_summary"])
     st.write(plan["gis_synthesis"])
     st.write(plan["field_recommendations"])
@@ -1010,7 +921,7 @@ st.markdown('<div class="rtl-box"><h3>مقارنة البلوكات (2 إلى 4 
 default_cmp = [c for c in ["ABB", "Fh65", "Fg62", "Bg83"] if c in codes][:3]
 selected_cmp = st.multiselect("اختر البلوكات", options=codes, default=default_cmp, max_selections=4)
 if st.button("مقارنة وترتيب") and len(selected_cmp) >= 2:
-    with st.spinner("حساب مؤشرات GIS والزمن وترتيب البلوكات..."):
+    with st.spinner("حساب مؤشرات RS/GIS والزمن وترتيب البلوكات..."):
         ranked, report = compare_blocks_ranked([b for b in st.session_state.blocks if b["code"] in selected_cmp], period_a, period_b)
         st.session_state["cmp_rows"] = ranked
         st.session_state["cmp_report"] = report
