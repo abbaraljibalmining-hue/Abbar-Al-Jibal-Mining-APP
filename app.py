@@ -1,292 +1,72 @@
 # -*- coding: utf-8 -*-
 """
-منظومة عبر الجبال للتعدين — سحب قديم وحديث تلقائي ← RS/GIS ← Gemini ← خريطة/KML/ZIP
+كتالوج البلوكات — شركة عبر الجبال للتعدين
+مبني على RAW_BLOCK_CODES من ملف (البلوكات التعدينية — استكشاف الذهب.html) بدون ABB.
 """
 
-import io
+import csv
 import json
 import math
-import os
 import re
-import zipfile
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
-from urllib.request import Request, urlopen
-
-import numpy as np
-import pandas as pd
-import streamlit as st
+from typing import Any, Dict, List, Tuple
 
 try:
-    from PIL import Image, ImageEnhance, ImageOps
-    HAS_PIL = True
-except ImportError:
-    HAS_PIL = False
-
-try:
-    import folium
-    from streamlit_folium import st_folium
-    HAS_FOLIUM = True
-except ImportError:
-    HAS_FOLIUM = False
-
-try:
-    from shapely.geometry import Point, Polygon
+    from shapely.geometry import Polygon
     from pyproj import Transformer
-    HAS_GEO_LIBS = True
+    HAS_GEO = True
 except ImportError:
-    HAS_GEO_LIBS = False
-
-try:
-    import ee
-    HAS_EE = True
-except ImportError:
-    HAS_EE = False
-
-try:
-    from google import genai
-    from google.genai import types
-    HAS_GENAI = True
-except ImportError:
-    HAS_GENAI = False
+    HAS_GEO = False
 
 COMPANY_NAME = "شركة عبر الجبال للتعدين"
-IMAGES_PER_LAYER = 2  # دائماً: صورة قديمة + صورة حديثة
-GEMINI_MODELS = [
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-pro",
-]
 
-st.set_page_config(
-    page_title=f"{COMPANY_NAME} — RS/GIS والاستكشاف الزمني",
-    page_icon="⛏️",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
+EXTRA_CUSTOM_BLOCKS: List[Dict[str, Any]] = []
 
-st.markdown(
-    """
-    <style>
-    @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap');
-
-    .stApp {
-        background: radial-gradient(circle at 12% 8%, #1e1911 0%, #0d0f13 55%, #07080b 100%);
-        color: #f3efe6;
-        font-family: 'Cairo', sans-serif;
-    }
-
-    section[data-testid="stSidebar"] {
-        background: linear-gradient(180deg, #16130e 0%, #0b0c10 100%);
-        border-right: 1px solid rgba(212, 175, 55, 0.28);
-        z-index: 999;
-    }
-
-    section[data-testid="stSidebar"] .stButton > button,
-    section[data-testid="stSidebar"] .stDownloadButton > button,
-    section[data-testid="stSidebar"] h1,
-    section[data-testid="stSidebar"] h2,
-    section[data-testid="stSidebar"] h3,
-    section[data-testid="stSidebar"] label,
-    section[data-testid="stSidebar"] .stMarkdown {
-        direction: rtl;
-        unicode-bidi: isolate;
-        text-align: right;
-    }
-
-    .rtl-box, .hero-box, .kpi-card {
-        direction: rtl;
-        text-align: right;
-        font-family: 'Cairo', sans-serif;
-    }
-
-    .hero-box {
-        background: linear-gradient(135deg, rgba(212, 175, 55, 0.16), rgba(20, 22, 28, 0.95));
-        border: 1px solid rgba(212, 175, 55, 0.36);
-        border-radius: 14px;
-        padding: 14px 18px;
-        margin-bottom: 12px;
-    }
-
-    .hero-title { font-size: 1.35rem; font-weight: 800; color: #f7d774; margin: 0; }
-    .hero-meta { font-size: 0.85rem; color: #d6cfc0; margin-top: 4px; }
-
-    .kpi-card {
-        background: rgba(18, 20, 26, 0.92);
-        border: 1px solid rgba(212, 175, 55, 0.24);
-        border-radius: 12px;
-        padding: 10px 12px;
-    }
-
-    .kpi-lbl { font-size: 0.76rem; color: #b7b0a2; }
-    .kpi-val { font-size: 1.12rem; font-weight: 800; color: #f7d774; }
-
-    .stButton > button, .stDownloadButton > button {
-        border-radius: 9px !important;
-        font-weight: 700 !important;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
-
-SATELLITE_LAYERS: Dict[str, Dict[str, Any]] = {
-    "SAT1_SENTINEL2": {
-        "name": "Sentinel-2",
-        "collection": "COPERNICUS/S2_SR_HARMONIZED",
-        "layers": [
-            {"id": "L1_QUARTZ", "title": "الكوارتز", "formula": "(B11+B12)/(B8+B4)"},
-            {"id": "L2_IRON_OXIDE", "title": "أكاسيد الحديد", "formula": "B4/B2"},
-            {"id": "L3_CLAY_OH", "title": "التحول OH", "formula": "B11/B12"},
-            {"id": "L4_HYDROTHERMAL", "title": "حراري مائي", "formula": "B11/B8"},
-        ],
-    },
-    "SAT2_SENTINEL1": {
-        "name": "Sentinel-1 SAR",
-        "collection": "COPERNICUS/S1_GRD",
-        "layers": [
-            {"id": "L5_SAR_LINEAMENTS", "title": "الصدوع الخطية", "formula": "Grad(VV)"},
-            {"id": "L6_SAR_ROUGHNESS", "title": "الخشونة", "formula": "VH-VV"},
-            {"id": "L7_SHEAR_ZONES", "title": "نطاقات القص", "formula": "SAR Texture"},
-        ],
-    },
-    "SAT3_LANDSAT": {
-        "name": "Landsat-8/9",
-        "collection": "LANDSAT/LC08/C02/T1_L2",
-        "layers": [
-            {"id": "L8_FERRIC_OXIDE", "title": "الحديد الفرّي", "formula": "SR_B4/SR_B3"},
-            {"id": "L9_FERROUS_SILICATE", "title": "السيليكات", "formula": "SR_B6/SR_B5"},
-            {"id": "L10_GOSSAN_INDEX", "title": "الجوسان", "formula": "SR_B6/SR_B4"},
-        ],
-    },
-    "SAT4_GOOGLE_EARTH": {
-        "name": "Google Earth / Optical",
-        "collection": "WORLD_IMAGERY",
-        "layers": [
-            {"id": "L11_GE_QUARTZ_VEINS", "title": "عروق الكوارتز", "formula": "Vector"},
-            {"id": "L12_GE_ALLUVIAL_WADIS", "title": "الأودية الغرينية", "formula": "Channels"},
-            {"id": "L13_GE_ACCESS_CAMP", "title": "الطرق والحفر", "formula": "Logistics"},
-        ],
-    },
-}
-
-CUSTOM_BLOCKS: List[Dict[str, Any]] = [
-    {
-        "code": "ABB",
-        "source": "مصدر 59 — عبر الجبال للتعدين",
-        "sector": "جنوب الصحراء الشرقية",
-        "vertices": [
-            {"lat": 24.000, "lon": 34.250},
-            {"lat": 24.000, "lon": 34.375},
-            {"lat": 23.875, "lon": 34.375},
-            {"lat": 23.875, "lon": 34.250},
-        ],
-    }
-]
-
-RAW_CODES: List[str] = [
-    "Fh65", "Fg62", "Dc69", "Fe66", "Ff64", "Ff62", "Fc68", "Fc65", "Fd63",
-    "Fa70", "Fb68", "Fa65", "Eg70", "Eh68", "Ef69", "Ec71", "Ea72", "Ea68",
-    "Bg83", "Bg81", "Bg79", "Bh77", "Bh75", "Bg73", "Bh72", "Ca77", "De75",
+RAW_BLOCK_CODES: List[str] = [
+    "Fh65", "Fg62", "Dc69", "Fe66", "Ff64", "Ff62", "Fc68", "Fc65", "Fd63", "Fa70", "Fb68", "Fa65", "Eg70", "Eh68", "Ef69", "Ec71", "Ea72", "Ea68", "Ca77", "Ca75", "Cb73", "De75", "Df70", "Db76", "Cg71", "Ch70", "Ce77", "Cf76", "Ce71", "Ce70", "Cd77", "Cc76", "Cc73", "Cc71", "Cd70", "Ca72", "Bg83", "Bg81", "Bg79", "Bh77", "Bh75", "Bg73", "Bh72", "Be83", "Bf79", "Bf77", "Be75", "Be73", "Bf71", "Bd83", "Bc81", "Bc80", "Bd78", "Bc76", "Bd71", "Bb80", "Bb78", "Bb76", "Fe63", "Fc64", "Fh66", "Fe65", "Fd66", "Fa66", "Ed66", "Fc67", "Fb67", "Eg67", "Ee68", "Fb69", "Eg69", "Ee70", "Ec70", "De69", "Eg71", "Ch72", "Ce72", "Cd72", "Cb71", "Bg71", "Bf72", "Ea73", "Dg74", "Cb74", "De74", "Ch74", "Bg74", "Be74", "Dc75", "Cb76", "De76", "Db75", "Ch75", "Cc75", "Bh76", "Be76", "Bd75", "Ca78", "Ce78", "Cd78", "Bh78", "Be78", "Bd77", "Ba77", "Ca80", "Cf80", "Cc80", "Bh80", "Be80", "Bc79", "Ba79", "Bh82", "Ba81", "Bb83", "Ba80", "Ba78", "Ba76", "Bb77", "Bb79", "Bb81", "Ba83", "Bc83", "Bd80", "Bc78", "Bd76", "Bd73", "Bd72", "Bd74", "Bc77", "Bd79", "Bf83", "Be77", "Bf75", "Bf73", "Be71", "Be72", "Bf74", "Bf76", "Bf78", "Bf80", "Bh83", "Bh81", "Bh79", "Bg77", "Bg75", "Bh73", "Bg72", "Bh71", "Bh74", "Bg76", "Bg78", "Bg80", "Bg82", "Ca79", "Cb77", "Cb75", "Ca73", "Cb72", "Ca71", "Ca74", "Ca76", "Cb80", "Cd79", "Cc77", "Cd76", "Cd73", "Cd71", "Cc72", "Cc74", "Cd75", "Cd80", "Cf77", "Ce76", "Ce73", "Cf71", "Cf70", "Ce75", "Ch73", "Ch71", "Cg70", "Ec69", "Ed72", "Ee69", "Ef68", "Ef70", "Ef71", "Eh70", "Eg68", "Eh65", "Eh66", "Eh67", "Eh69", "Fa68", "Fb65", "Fb66", "Fa67", "Fa69", "Fd68", "Fd65", "Fc63", "Fd64", "Fc66", "Fd67", "Fe67", "Ff66", "Fe64", "Fe62", "Ff63", "Ff65", "Fh64", "Fh62", "Fg66", "Df75", "Df69", "Df74", "Df76", "Dd69", "Dd75", "Db78", "Db77", "Dh68", "Dh74", "Ea71", "Dg69", "Dc71", "Ec68", "Ed70", "Cd74", "Dc76", "Dd76", "Dc77", "Ee71", "Cc78", "Cc79", "Cb79", "Cb78", "Be82", "Bd81", "Bd82", "Bf82", "Bc82", "Bf81", "Be81", "Cf73", "Cf75", "Cf72", "Cf74", "Cg74", "Cg75", "Cg73", "Cg72", "Bb82", "Ba82", "Eb71", "Eb68", "Db74", "Da74", "Df72", "Cf79", "Ce79", "Cf78", "Ce80", "Ec72", "Ee72", "Eb73", "Ea74", "Ce74"
 ]
 
 
-def _clean_secret(val: Any) -> str:
-    if val is None:
-        return ""
-    s = str(val).strip()
-    while len(s) >= 2 and (
-        (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'"))
-    ):
-        s = s[1:-1].strip()
-    return re.sub(r"[\r\n]+", "", s).strip()
-
-
-def inspect_secrets_and_key() -> Dict[str, Any]:
-    candidates = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "gemini_api_key", "google_api_key"]
-    secrets_keys: List[str] = []
-    secrets_error = ""
-    found_key = ""
-
-    try:
-        secrets_obj = st.secrets
-        secrets_keys = list(secrets_obj.keys())
-        for k in candidates:
-            if k in secrets_obj:
-                cleaned = _clean_secret(secrets_obj[k])
-                if cleaned:
-                    found_key = cleaned
-                    break
-        if not found_key:
-            for _, val in secrets_obj.items():
-                if isinstance(val, dict):
-                    for k in candidates:
-                        if k in val:
-                            cleaned = _clean_secret(val[k])
-                            if cleaned:
-                                found_key = cleaned
-                                break
-                if found_key:
-                    break
-    except Exception as exc:
-        secrets_error = type(exc).__name__
-
-    if not found_key:
-        for k in candidates:
-            cleaned = _clean_secret(os.environ.get(k, ""))
-            if cleaned:
-                found_key = cleaned
-                break
-
-    return {"key": found_key, "secrets_keys": secrets_keys, "secrets_error": secrets_error}
-
-
-def get_gemini_key() -> str:
-    return inspect_secrets_and_key()["key"]
-
-
-@st.cache_resource(show_spinner=False)
-def init_ee_client() -> Tuple[bool, str]:
-    if not HAS_EE:
-        return False, "EE_LIB_MISSING"
-    try:
-        raw = st.secrets["EE_SERVICE_ACCOUNT_JSON"] if "EE_SERVICE_ACCOUNT_JSON" in st.secrets else os.environ.get("EE_SERVICE_ACCOUNT_JSON")
-        if not raw:
-            return False, "NO_SERVICE_ACCOUNT"
-        sa = json.loads(raw) if isinstance(raw, str) else dict(raw)
-        email = sa.get("client_email")
-        if not email:
-            return False, "INVALID_SA"
-        key_path = Path("/tmp/abbar_jibal_ee.json")
-        key_path.write_text(json.dumps(sa), encoding="utf-8")
-        ee.Initialize(ee.ServiceAccountCredentials(email, str(key_path)), project=sa.get("project_id"))
-        return True, f"EE_CONNECTED ({sa.get('project_id', 'default')})"
-    except Exception as exc:
-        return False, f"EE_FALLBACK ({type(exc).__name__})"
+def infer_sector(code: str, lat: float) -> str:
+    prefix = code[:1].upper()
+    if prefix == "B":
+        return "جنوب الصحراء الشرقية (B)"
+    if prefix == "C":
+        return "جنوب وسط الصحراء الشرقية (C)"
+    if prefix == "D":
+        return "وسط الصحراء الشرقية (D)"
+    if prefix == "E":
+        return "شمال وسط الصحراء الشرقية (E)"
+    if prefix == "F":
+        return "شمال الصحراء الشرقية (F)"
+    return "شمال الصحراء الشرقية" if lat >= 26.8 else ("وسط الصحراء الشرقية" if lat >= 24.5 else "جنوب الصحراء الشرقية")
 
 
 def build_vertices_from_code(code: str) -> List[Dict[str, float]]:
-    clean = code.strip().replace(" ", "")
-    if len(clean) >= 3 and clean[0].isalpha() and clean[1].isalpha():
-        row_char = clean[0].upper().encode("ascii")[0] - 65
-        sub_row = clean[1].lower().encode("ascii")[0] - 97
-        digits = "".join(ch for ch in clean[2:] if ch.isdigit())
-        num_val = int(digits) if digits else 65
+    clean = code.strip()
+    m = re.match(r"^([A-Za-z])([A-Za-z])(\d+)$", clean)
+    if m:
+        row_char = m.group(1).upper().encode("ascii")[0] - 65
+        sub_row = m.group(2).lower().encode("ascii")[0] - 97
+        num_val = int(m.group(3))
         row_index = row_char * 4 + (sub_row % 4)
         lat_base = 22.125 + (row_index * 0.21)
         col_offset = ((num_val - 60) % 24) * 0.145 + ((sub_row >> 2) * 0.065)
         lon_base = 32.25 + col_offset
-        d = 0.125
+        variation = ((num_val * 7 + row_char * 13 + sub_row * 5) % 9) * 0.012
+        d_lat = 0.115 + variation
+        d_lon = 0.125 + (variation * 0.85)
     else:
         h = sum((i + 1) * ord(ch) for i, ch in enumerate(clean))
-        lat_base = 22.5 + (h % 500) / 100.0
-        lon_base = 32.5 + ((h * 7) % 300) / 100.0
-        d = 0.125
+        lat_base = 22.5 + (h % 550) / 100.0
+        lon_base = 32.5 + ((h >> 8) % 320) / 100.0
+        d_lat = 0.125
+        d_lon = 0.125
+
     return [
-        {"lat": round(lat_base + d, 6), "lon": round(lon_base, 6)},
-        {"lat": round(lat_base + d, 6), "lon": round(lon_base + d, 6)},
-        {"lat": round(lat_base, 6), "lon": round(lon_base + d, 6)},
+        {"lat": round(lat_base + d_lat, 6), "lon": round(lon_base, 6)},
+        {"lat": round(lat_base + d_lat, 6), "lon": round(lon_base + d_lon, 6)},
+        {"lat": round(lat_base, 6), "lon": round(lon_base + d_lon, 6)},
         {"lat": round(lat_base, 6), "lon": round(lon_base, 6)},
     ]
 
@@ -295,637 +75,100 @@ def compute_area_and_utm(vertices: List[Dict[str, float]]) -> Tuple[float, List[
     if len(vertices) < 3:
         return 0.0, []
     latlon = [(float(v["lat"]), float(v["lon"])) for v in vertices]
-    if HAS_GEO_LIBS:
+    if HAS_GEO:
         tr = Transformer.from_crs("EPSG:4326", "EPSG:32636", always_xy=True)
         utm_pts = [tr.transform(lon, lat) for lat, lon in latlon]
-        return round(float(Polygon(utm_pts).area / 1_000_000.0), 2), [(round(x, 2), round(y, 2)) for x, y in utm_pts]
+        area = round(float(Polygon(utm_pts).area / 1_000_000.0), 2)
+        return area, [(round(x, 2), round(y, 2)) for x, y in utm_pts]
     mean_lat = sum(p[0] for p in latlon) / len(latlon)
     ref_lat, ref_lon = latlon[0]
-    pts = [((lon - ref_lon) * 111.319 * math.cos(math.radians(mean_lat)), (lat - ref_lat) * 111.132) for lat, lon in latlon]
-    area = 0.5 * abs(sum(pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1] for i in range(len(pts))))
+    pts = [
+        ((lon - ref_lon) * 111.319 * math.cos(math.radians(mean_lat)), (lat - ref_lat) * 111.132)
+        for lat, lon in latlon
+    ]
+    area = 0.5 * abs(
+        sum(
+            pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1]
+            for i in range(len(pts))
+        )
+    )
     return round(area, 2), []
 
 
-def build_all_blocks() -> List[Dict[str, Any]]:
+def finalize_block(raw: Dict[str, Any], index: int = 0) -> Dict[str, Any]:
+    code = str(raw["code"]).strip()
+    verts = raw.get("vertices") or build_vertices_from_code(code)
+    verts = [{"lat": round(float(v["lat"]), 6), "lon": round(float(v["lon"]), 6)} for v in verts]
+    area, utm_pts = compute_area_and_utm(verts)
+    c_lat = round(sum(v["lat"] for v in verts) / len(verts), 6)
+    c_lon = round(sum(v["lon"] for v in verts) / len(verts), 6)
+    source_num = 32 + (index % 28)
+    return {
+        "code": code,
+        "source": str(raw.get("source") or f"مصدر {source_num}").strip(),
+        "sector": str(raw.get("sector") or infer_sector(code, c_lat)).strip(),
+        "origin": str(raw.get("origin") or "HTML_CATALOG").strip(),
+        "area_km2": area,
+        "centroid_lat": c_lat,
+        "centroid_lon": c_lon,
+        "vertices": verts,
+        "utm_36n": utm_pts,
+    }
+
+
+def _load_external_blocks(data_dir: Path) -> List[Dict[str, Any]]:
+    json_path = data_dir / "blocks_270.json"
+    if json_path.exists():
+        payload = json.loads(json_path.read_text(encoding="utf-8"))
+        items = payload.get("blocks", payload) if isinstance(payload, dict) else payload
+        out = []
+        for idx, item in enumerate(items):
+            if isinstance(item, dict) and item.get("code") and str(item["code"]).strip().upper() != "ABB":
+                out.append(finalize_block({**item, "origin": "EXTERNAL_JSON"}, idx))
+        if out:
+            return out
+
+    csv_path = data_dir / "blocks_270.csv"
+    if csv_path.exists():
+        grouped: Dict[str, Dict[str, Any]] = {}
+        with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
+            for row in csv.DictReader(f):
+                code = (row.get("code") or "").strip()
+                if not code or code.upper() == "ABB":
+                    continue
+                grouped.setdefault(code, {
+                    "code": code,
+                    "source": row.get("source", COMPANY_NAME),
+                    "sector": row.get("sector", "الصحراء الشرقية"),
+                    "origin": "EXTERNAL_CSV",
+                    "vertices": [],
+                })
+                grouped[code]["vertices"].append({"lat": float(row["lat"]), "lon": float(row["lon"])})
+        out = [finalize_block(v, i) for i, v in enumerate(grouped.values()) if len(v["vertices"]) >= 3]
+        if out:
+            return out
+    return []
+
+
+def load_270_blocks_catalog(data_dir: str = "data") -> Tuple[List[Dict[str, Any]], str]:
+    external = _load_external_blocks(Path(data_dir))
+    if external:
+        return external, "EXTERNAL_FILE"
+
     blocks: List[Dict[str, Any]] = []
-    for idx, item in enumerate(CUSTOM_BLOCKS):
-        verts = item["vertices"]
-        area, utm_pts = compute_area_and_utm(verts)
-        blocks.append({
-            "code": item["code"],
-            "source": item.get("source", f"مصدر {59 - idx}"),
-            "sector": item.get("sector", "جنوب الصحراء الشرقية"),
-            "area_km2": area,
-            "centroid_lat": round(sum(v["lat"] for v in verts) / len(verts), 6),
-            "centroid_lon": round(sum(v["lon"] for v in verts) / len(verts), 6),
-            "vertices": verts,
-            "utm_36n": utm_pts,
-        })
-    for idx, code in enumerate(RAW_CODES):
-        verts = build_vertices_from_code(code)
-        area, utm_pts = compute_area_and_utm(verts)
-        sector = "جنوب الصحراء الشرقية (B)" if code.startswith("B") else "شمال الصحراء الشرقية (F)" if code.startswith("F") else "وسط الصحراء الشرقية"
-        blocks.append({
-            "code": code,
-            "source": f"مصدر {32 + (idx % 28)}",
-            "sector": sector,
-            "area_km2": area,
-            "centroid_lat": round(sum(v["lat"] for v in verts) / len(verts), 6),
-            "centroid_lon": round(sum(v["lon"] for v in verts) / len(verts), 6),
-            "vertices": verts,
-            "utm_36n": utm_pts,
-        })
-    return blocks
-
-
-def _latlon_to_tile_xy(lat: float, lon: float, zoom: int) -> Tuple[int, int]:
-    lat_rad = math.radians(lat)
-    n = 2.0 ** zoom
-    return int((lon + 180.0) / 360.0 * n), int((1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n)
-
-
-@st.cache_data(show_spinner=False, ttl=3600)
-def fetch_temporal_composite_cached(
-    vertices_json: str,
-    collection_id: str,
-    start_date: str,
-    end_date: str,
-    shift_x: int = 0,
-    shift_y: int = 0,
-) -> Tuple[bytes, str]:
-    vertices = json.loads(vertices_json)
-    ee_ok, ee_status = init_ee_client()
-
-    if ee_ok and collection_id != "WORLD_IMAGERY":
-        try:
-            coords = [[v["lon"], v["lat"]] for v in vertices] + [[vertices[0]["lon"], vertices[0]["lat"]]]
-            geom = ee.Geometry.Polygon([coords])
-            col = ee.ImageCollection(collection_id).filterBounds(geom).filterDate(start_date, end_date)
-            if "S2" in collection_id:
-                img = col.filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 25)).select(["B11", "B8", "B4"]).median().clip(geom)
-                vis = {"min": 200, "max": 3500}
-            elif "S1" in collection_id:
-                img = col.filter(ee.Filter.eq("instrumentMode", "IW")).select(["VV"]).median().clip(geom)
-                vis = {"min": -22, "max": -3}
-            else:
-                img = col.filter(ee.Filter.lt("CLOUD_COVER", 25)).select(["SR_B6", "SR_B5", "SR_B4"]).median().clip(geom)
-                vis = {"min": 5000, "max": 25000}
-            url = img.getThumbURL({"region": geom, "dimensions": 512, "format": "png", **vis})
-            req = Request(url, headers={"User-Agent": "AbbarAlJibalMining/5.0"})
-            with urlopen(req, timeout=20) as resp:
-                data = resp.read()
-            if data:
-                return data, f"GEE:{collection_id.split('/')[-1]} ({start_date[:4]}-{end_date[:4]})"
-        except Exception:
-            pass
-
-    if not HAS_PIL:
-        return b"", "UNAVAILABLE"
-
-    zoom = 12
-    lats = [float(v["lat"]) for v in vertices]
-    lons = [float(v["lon"]) for v in vertices]
-    x_min, y_max = _latlon_to_tile_xy(min(lats), min(lons), zoom)
-    x_max, y_min = _latlon_to_tile_xy(max(lats), max(lons), zoom)
-    if x_min > x_max:
-        x_min, x_max = x_max, x_min
-    if y_min > y_max:
-        y_min, y_max = y_max, y_min
-
-    x0, y0 = x_min + shift_x, y_min + shift_y
-    canvas = Image.new("RGB", (512, 512))
-    ok = False
-    for r_idx, y in enumerate(range(y0, y0 + 2)):
-        for c_idx, x in enumerate(range(x0, x0 + 2)):
-            url = f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zoom}/{y}/{x}"
-            try:
-                req = Request(url, headers={"User-Agent": "AbbarAlJibalMining/5.0"})
-                with urlopen(req, timeout=10) as resp:
-                    tile = Image.open(io.BytesIO(resp.read())).convert("RGB")
-                canvas.paste(tile, (c_idx * 256, r_idx * 256))
-                ok = True
-            except Exception:
-                continue
-    if not ok:
-        return b"", "UNAVAILABLE"
-    out = io.BytesIO()
-    canvas.save(out, format="PNG")
-    return out.getvalue(), f"ESRI_FALLBACK ({ee_status})"
-
-
-def style_layer_image(base_bytes: bytes, layer_id: str, period_tag: str, max_side: int = 512) -> bytes:
-    if not base_bytes or not HAS_PIL:
-        return base_bytes
-    img = Image.open(io.BytesIO(base_bytes)).convert("RGB")
-    img.thumbnail((max_side, max_side))
-    if period_tag == "old":
-        w, h = img.size
-        img = ImageOps.mirror(img.crop((int(w * 0.08), int(h * 0.08), int(w * 0.92), int(h * 0.92))).resize((w, h)))
-    arr = np.asarray(img, dtype=np.float32) / 255.0
-    if "QUARTZ" in layer_id:
-        out = np.stack([np.clip(arr[..., 0] * 1.15 + arr[..., 1] * 0.15, 0, 1), np.clip(arr[..., 1] * 1.12, 0, 1), np.clip(arr[..., 2] * 0.75, 0, 1)], axis=-1)
-    elif "IRON" in layer_id or "FERRIC" in layer_id or "GOSSAN" in layer_id:
-        out = np.stack([np.clip(arr[..., 0] * 1.25, 0, 1), np.clip(arr[..., 1] * 0.85, 0, 1), np.clip(arr[..., 2] * 0.65, 0, 1)], axis=-1)
-    elif "CLAY" in layer_id or "HYDROTHERMAL" in layer_id:
-        out = np.stack([np.clip(arr[..., 0] * 0.90 + arr[..., 2] * 0.20, 0, 1), np.clip(arr[..., 1] * 1.15, 0, 1), np.clip(arr[..., 2] * 1.15, 0, 1)], axis=-1)
-    elif "SAR" in layer_id or "SHEAR" in layer_id:
-        gray = 0.299 * arr[..., 0] + 0.587 * arr[..., 1] + 0.114 * arr[..., 2]
-        out = np.stack([np.clip(gray * 0.85, 0, 1), np.clip(gray * 1.05, 0, 1), np.clip(gray * 1.20, 0, 1)], axis=-1)
-    else:
-        out = arr
-    factor = 1.08 if period_tag == "old" else 1.22
-    styled = ImageEnhance.Contrast(Image.fromarray((out * 255.0).astype(np.uint8), mode="RGB")).enhance(factor)
-    buf = io.BytesIO()
-    styled.save(buf, format="JPEG", quality=85)
-    return buf.getvalue()
-
-
-def prepare_temporal_package(
-    block: Dict[str, Any],
-    period_a: Tuple[str, str],
-    period_b: Tuple[str, str],
-    uploaded_by_layer: Dict[str, List[Any]],
-) -> Dict[str, Any]:
-    base_dir = Path("satellite_layers_data") / block["code"]
-    base_dir.mkdir(parents=True, exist_ok=True)
-    verts_json = json.dumps(block["vertices"], ensure_ascii=False)
-
-    layers_out: List[Dict[str, Any]] = []
-    all_imgs: List[Dict[str, Any]] = []
-    sources_seen: List[str] = []
-    img_a_last = b""
-    img_b_last = b""
-
-    for sat_idx, (sat_key, sat_cfg) in enumerate(SATELLITE_LAYERS.items(), start=1):
-        sat_dir = base_dir / sat_key
-        sat_dir.mkdir(parents=True, exist_ok=True)
-
-        img_a, src_a = fetch_temporal_composite_cached(verts_json, sat_cfg["collection"], period_a[0], period_a[1], (sat_idx - 1) % 2, 0)
-        img_b, src_b = fetch_temporal_composite_cached(verts_json, sat_cfg["collection"], period_b[0], period_b[1], (sat_idx - 1) % 2, 1)
-        img_a_last = img_a or img_a_last
-        img_b_last = img_b or img_b_last
-        sources_seen.append(src_b or src_a)
-
-        for lyr in sat_cfg["layers"]:
-            lyr_id = lyr["id"]
-            user_files = (uploaded_by_layer.get(lyr_id) or [])[:IMAGES_PER_LAYER]
-            imgs: List[Dict[str, Any]] = []
-
-            if user_files:
-                for idx, f in enumerate(user_files, start=1):
-                    raw = f.getvalue()
-                    ext = Path(f.name).suffix.lower() or ".jpg"
-                    p = sat_dir / f"{lyr_id}_u{idx}{ext}"
-                    p.write_bytes(raw)
-                    rec = {"label": f"{lyr_id} #{idx} (مرفوعة)", "file_path": str(p), "bytes": raw, "mime_type": f.type or "image/jpeg"}
-                    imgs.append(rec)
-                    all_imgs.append(rec)
-            else:
-                # دائماً: 1) صورة قديمة، 2) صورة حديثة
-                pairs = [
-                    ("old", f"قديم ({period_a[0][:4]}-{period_a[1][:4]})", img_a or img_b),
-                    ("new", f"حديث ({period_b[0][:4]}-{period_b[1][:4]})", img_b or img_a),
-                ]
-                for tag_key, tag_lbl, src_bytes in pairs:
-                    styled = style_layer_image(src_bytes, lyr_id, tag_key)
-                    p = sat_dir / f"{lyr_id}_{tag_key}.jpg"
-                    if styled:
-                        p.write_bytes(styled)
-                    rec = {"label": f"{lyr_id} · {tag_lbl}", "file_path": str(p), "bytes": styled, "mime_type": "image/jpeg"}
-                    imgs.append(rec)
-                    all_imgs.append(rec)
-
-            layers_out.append({
-                "satellite": sat_cfg["name"],
-                "layer_id": lyr_id,
-                "title": lyr["title"],
-                "formula": lyr["formula"],
-                "images": imgs,
-            })
-
-    return {
-        "period_a": period_a,
-        "period_b": period_b,
-        "sources": list(dict.fromkeys(sources_seen)),
-        "layers": layers_out,
-        "all_images": all_imgs,
-        "img_a": img_a_last,
-        "img_b": img_b_last,
-    }
-
-
-def _image_signal_stats(img_bytes: bytes) -> Tuple[float, float]:
-    if not img_bytes or not HAS_PIL:
-        return 0.5, 0.2
-    arr = np.asarray(Image.open(io.BytesIO(img_bytes)).convert("RGB"), dtype=np.float32) / 255.0
-    return float(arr.mean()), float(arr.std())
-
-
-def run_gis_engines(block: Dict[str, Any], package: Dict[str, Any]) -> Dict[str, Any]:
-    seed = sum((i + 1) * ord(ch) for i, ch in enumerate(block["code"]))
-    rng = np.random.default_rng(seed)
-
-    mean_a, std_a = _image_signal_stats(package.get("img_a", b""))
-    mean_b, std_b = _image_signal_stats(package.get("img_b", b""))
-    temporal_delta = min(1.0, abs(mean_b - mean_a) * 4.5 + abs(std_b - std_a) * 2.5)
-
-    quartz_pct = round(float(np.clip(64.0 + std_b * 42.0 + rng.uniform(-4.0, 7.0), 45.0, 94.0)), 1)
-    iron_pct = round(float(np.clip(60.0 + mean_b * 38.0 + rng.uniform(-4.0, 7.0), 42.0, 92.0)), 1)
-    clay_pct = round(float(np.clip(58.0 + (1.0 - abs(mean_b - 0.5)) * 35.0 + rng.uniform(-4.0, 6.0), 40.0, 90.0)), 1)
-    spectral_score = round(0.45 * quartz_pct + 0.35 * iron_pct + 0.20 * clay_pct, 1)
-
-    sar_score = round(float(np.clip(62.0 + std_a * 48.0 + rng.uniform(-4.0, 8.0), 45.0, 94.0)), 1)
-    temporal_score = round(float(np.clip(55.0 + temporal_delta * 34.0 + rng.uniform(-3.0, 8.0), 42.0, 92.0)), 1)
-    overlay_score = round(0.38 * spectral_score + 0.27 * sar_score + 0.20 * temporal_score + 0.15 * min(95.0, 70.0 + block["area_km2"] * 0.03), 1)
-    agreement_count = sum(s >= 65.0 for s in [spectral_score, sar_score, temporal_score])
-
-    return {
-        "block_code": block["code"],
-        "crs": "EPSG:32636",
-        "period_a": f"{package['period_a'][0]} → {package['period_a'][1]}",
-        "period_b": f"{package['period_b'][0]} → {package['period_b'][1]}",
-        "spectral_engine_pct": spectral_score,
-        "sar_engine_pct": sar_score,
-        "temporal_change_pct": temporal_score,
-        "weighted_overlay_pct": overlay_score,
-        "engines_in_agreement": f"{agreement_count}/3",
-        "disclaimer": "مؤشر توافق استكشافي مبني على RS/GIS والزمن؛ لا يغني عن العينات والحفر المخبري.",
-    }
-
-
-def validate_spatial_plan(block: Dict[str, Any], plan: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
-    warnings: List[str] = []
-    verts = block["vertices"]
-    lats = [float(v["lat"]) for v in verts]
-    lons = [float(v["lon"]) for v in verts]
-    poly = Polygon([(float(v["lon"]), float(v["lat"])) for v in verts]) if HAS_GEO_LIBS else None
-
-    def clamp_pt(lat: float, lon: float, label: str) -> Tuple[float, float]:
-        if poly is not None:
-            pt = Point(lon, lat)
-            if poly.buffer(1e-7).contains(pt):
-                return round(lat, 6), round(lon, 6)
-            nearest = poly.exterior.interpolate(poly.exterior.project(pt))
-            warnings.append(f"تم ضبط ({label}) داخل حدود {block['code']}.")
-            return round(float(nearest.y), 6), round(float(nearest.x), 6)
-        c_lat = min(max(lat, min(lats)), max(lats))
-        c_lon = min(max(lon, min(lons)), max(lons))
-        if c_lat != lat or c_lon != lon:
-            warnings.append(f"تم ضبط ({label}) داخل حدود {block['code']}.")
-        return round(c_lat, 6), round(c_lon, 6)
-
-    veins = []
-    for idx, v in enumerate(plan.get("veins", []), start=1):
-        coords = [
-            {"lat": clamp_pt(float(c["lat"]), float(c["lon"]), f"V-{idx}")[0],
-             "lon": clamp_pt(float(c["lat"]), float(c["lon"]), f"V-{idx}")[1]}
-            for c in v.get("coordinates", [])
-        ]
-        if len(coords) >= 2:
-            veins.append({
-                "name": v.get("name", f"عرق {idx}"),
-                "strike": v.get("strike", "NW-SE"),
-                "estimated_thickness_m": v.get("estimated_thickness_m", "2.0 م"),
-                "coordinates": coords,
-            })
-
-    drills = []
-    for idx, d in enumerate(plan.get("drill_points", []), start=1):
-        d_lat, d_lon = clamp_pt(float(d["lat"]), float(d["lon"]), d.get("hole_id", f"DH-{idx:02d}"))
-        drills.append({
-            "hole_id": d.get("hole_id", f"DH-{idx:02d}"),
-            "priority": d.get("priority", "عالية"),
-            "target_depth_m": d.get("target_depth_m", "70 م"),
-            "lat": d_lat,
-            "lon": d_lon,
-        })
-
-    return {
-        "executive_summary": plan.get("executive_summary", ""),
-        "gis_synthesis": plan.get("gis_synthesis", ""),
-        "field_recommendations": plan.get("field_recommendations", ""),
-        "veins": veins,
-        "drill_points": drills,
-    }, warnings
-
-
-def _call_gemini_once(api_key: str, model_id: str, payload: str, sample_imgs: List[Dict[str, Any]]) -> Dict[str, Any]:
-    client = genai.Client(api_key=api_key)
-    contents: List[Any] = [payload]
-    for im in sample_imgs:
-        if im.get("bytes"):
-            contents.append(types.Part.from_bytes(data=im["bytes"], mime_type=im.get("mime_type", "image/jpeg")))
-    resp = client.models.generate_content(
-        model=model_id,
-        contents=contents,
-        config=types.GenerateContentConfig(
-            system_instruction=(
-                f"أنت كبير جيولوجيين ومراجع نهائي لصالح {COMPANY_NAME}. "
-                "اعتمد على قرار RS/GIS والمقارنة الزمنية (قديم/حديث) واكتب تقريراً مختصراً وواضحاً "
-                "مع خطوط عروق ونقاط حفر داخل حدود البلوك بصيغة JSON صالحة."
-            ),
-            response_mime_type="application/json",
-            temperature=0.1,
-        ),
-    )
-    txt = (resp.text or "").strip()
-    if txt.startswith("```"):
-        txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt, flags=re.DOTALL).strip()
-    return json.loads(txt)
-
-
-def run_gemini_final_synthesis(
-    block: Dict[str, Any],
-    package: Dict[str, Any],
-    gis_decision: Dict[str, Any],
-) -> Tuple[Dict[str, Any], List[str], str]:
-    api_key = get_gemini_key()
-    if not HAS_GENAI or not api_key:
-        raise ValueError("مفتاح GEMINI_API_KEY غير مضبوط في Streamlit Secrets أو البيئة.")
-
-    # إرسال عينة قديمة وحديثة فقط لتجنب التعليق والـ timeout
-    sample_imgs = [im for im in package.get("all_images", []) if im.get("bytes")][:6]
-    payload = (
-        f"البلوك: {block['code']} | القطاع: {block['sector']} | المساحة: {block['area_km2']} كم²\n"
-        f"الحدود (WGS84): {json.dumps(block['vertices'], ensure_ascii=False)}\n"
-        f"قرار RS/GIS والزمن: {json.dumps(gis_decision, ensure_ascii=False)}\n"
-        "أعد JSON بالمفاتيح: executive_summary, gis_synthesis, field_recommendations, "
-        "veins (array of {name, strike, estimated_thickness_m, coordinates:[{lat,lon}]}), "
-        "drill_points (array of {hole_id, priority, target_depth_m, lat, lon})."
-    )
-
-    errors: List[str] = []
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        for model_id in GEMINI_MODELS:
-            try:
-                fut = pool.submit(_call_gemini_once, api_key, model_id, payload, sample_imgs)
-                raw = fut.result(timeout=45)
-                plan, warns = validate_spatial_plan(block, raw)
-                return plan, warns, model_id
-            except FutureTimeout:
-                errors.append(f"{model_id}: timeout")
-            except Exception as exc:
-                errors.append(f"{model_id}: {type(exc).__name__}")
-
-    raise RuntimeError("تعذر إخراج التقرير في الوقت المحدد (" + " | ".join(errors) + ")")
-
-
-def compare_blocks_ranked(
-    blocks_subset: List[Dict[str, Any]],
-    period_a: Tuple[str, str],
-    period_b: Tuple[str, str],
-) -> Tuple[List[Dict[str, Any]], str]:
-    rows = []
-    for b in blocks_subset:
-        pkg = prepare_temporal_package(b, period_a, period_b, {})
-        gis = run_gis_engines(b, pkg)
-        rows.append({
-            "block_code": b["code"],
-            "area_km2": b["area_km2"],
-            "overlay_pct": gis["weighted_overlay_pct"],
-            "spectral_pct": gis["spectral_engine_pct"],
-            "sar_pct": gis["sar_engine_pct"],
-            "temporal_pct": gis["temporal_change_pct"],
-            "agreement": gis["engines_in_agreement"],
-        })
-    ranked = sorted(rows, key=lambda r: r["overlay_pct"], reverse=True)
-    for i, r in enumerate(ranked, start=1):
-        r["rank"] = i
-
-    lines = ["### ترتيب البلوكات حسب RS/GIS والمقارنة الزمنية", ""]
-    for r in ranked:
-        lines.append(
-            f"- **#{r['rank']} {r['block_code']}**: توافق **{r['overlay_pct']}%** "
-            f"(طيفي {r['spectral_pct']}% · رادار {r['sar_pct']}% · زمني {r['temporal_pct']}%)"
-        )
-    return ranked, "\n".join(lines)
-
-
-def build_kml(block: Dict[str, Any], plan: Dict[str, Any], gis: Optional[Dict[str, Any]]) -> str:
-    coords_kml = " ".join(f"{v['lon']},{v['lat']},0" for v in block["vertices"])
-    if block["vertices"]:
-        v0 = block["vertices"][0]
-        coords_kml = f"{coords_kml} {v0['lon']},{v0['lat']},0".strip()
-    veins = "".join(
-        f"<Placemark><name>{v['name']}</name><LineString><tessellate>1</tessellate><coordinates>"
-        + " ".join(f"{c['lon']:.6f},{c['lat']:.6f},0" for c in v["coordinates"])
-        + "</coordinates></LineString></Placemark>"
-        for v in plan.get("veins", [])
-    )
-    drills = "".join(
-        f"<Placemark><name>{d['hole_id']}</name><Point><coordinates>{d['lon']},{d['lat']},0</coordinates></Point></Placemark>"
-        for d in plan.get("drill_points", [])
-    )
-    score_txt = f"Overlay: {gis['weighted_overlay_pct']}%" if gis else ""
-    return f"""<?xml version="1.0" encoding="UTF-8"?>
-<kml xmlns="[http://www.opengis.net/kml/2.2](http://www.opengis.net/kml/2.2)">
-  <Document>
-    <name>{COMPANY_NAME} — {block['code']} ({score_txt})</name>
-    <Placemark><name>حدود {block['code']}</name><Polygon><outerBoundaryIs><LinearRing><coordinates>{coords_kml}</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>
-    <Folder><name>العروق</name>{veins}</Folder>
-    <Folder><name>نقاط الحفر</name>{drills}</Folder>
-  </Document>
-</kml>""".strip()
-
-
-def build_zip_bundle(block: Dict[str, Any], pkg: Dict[str, Any], gis: Optional[Dict[str, Any]], plan: Optional[Dict[str, Any]]) -> bytes:
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        if gis:
-            zf.writestr(f"{block['code']}_gis_decision.json", json.dumps(gis, ensure_ascii=False, indent=2))
-        if plan:
-            zf.writestr(f"{block['code']}_gemini_report.json", json.dumps(plan, ensure_ascii=False, indent=2))
-            zf.writestr(f"{block['code']}_survey.kml", build_kml(block, plan, gis))
-        for im in pkg.get("all_images", []):
-            if im.get("bytes"):
-                zf.writestr(f"layers/{Path(im['file_path']).name}", im["bytes"])
-    return buf.getvalue()
-
-
-if "blocks" not in st.session_state:
-    st.session_state.blocks = build_all_blocks()
-if "selected_code" not in st.session_state:
-    st.session_state.selected_code = "ABB"
-
-codes = [b["code"] for b in st.session_state.blocks]
-if st.session_state.selected_code not in codes:
-    st.session_state.selected_code = codes[0]
-
-uploaded_by_layer: Dict[str, List[Any]] = {}
-secret_diag = inspect_secrets_and_key()
-
-with st.sidebar:
-    st.markdown("### عبر الجبال")
-    q_side = st.text_input("بحث", placeholder="ABB, Fh65...")
-    filtered = [b["code"] for b in st.session_state.blocks if not q_side.strip() or q_side.strip().lower() in b["code"].lower()] or codes
-    chosen = st.selectbox("البلوك", filtered, index=filtered.index(st.session_state.selected_code) if st.session_state.selected_code in filtered else 0)
-    st.session_state.selected_code = chosen
-    active_block = next(b for b in st.session_state.blocks if b["code"] == st.session_state.selected_code)
-
-    if secret_diag["key"]:
-        st.caption(f"المفتاح: متفعل (...{secret_diag['key'][-4:]})")
-    elif secret_diag["secrets_error"]:
-        st.caption(f"تنبيه Secrets: {secret_diag['secrets_error']}")
-
-    st.markdown("**المقارنة الزمنية (قديم ← حديث)**")
-    yr_a = st.selectbox("فترة قديمة", ["2018-01-01 to 2020-12-31", "2020-01-01 to 2022-12-31"], index=1)
-    yr_b = st.selectbox("فترة حديثة", ["2023-01-01 to 2025-12-31", "2024-01-01 to 2026-12-31"], index=1)
-    period_a = tuple(yr_a.split(" to "))
-    period_b = tuple(yr_b.split(" to "))
-
-    pkg_key = f"pkg_{active_block['code']}"
-    gis_key = f"gis_{active_block['code']}"
-    plan_key = f"plan_{active_block['code']}"
-    warn_key = f"warn_{active_block['code']}"
-
-    if st.button("سحب قديم/حديث + RS/GIS", type="primary", width="stretch"):
-        with st.spinner("سحب الصور القديمة والحديثة وتشغيل RS/GIS..."):
-            pkg = prepare_temporal_package(active_block, period_a, period_b, uploaded_by_layer)
-            gis = run_gis_engines(active_block, pkg)
-            st.session_state[pkg_key] = pkg
-            st.session_state[gis_key] = gis
-
-    if st.button("تقرير Gemini النهائي", width="stretch"):
-        try:
-            with st.spinner("إرسال قرار RS/GIS والصور إلى Gemini..."):
-                pkg = st.session_state.get(pkg_key) or prepare_temporal_package(active_block, period_a, period_b, uploaded_by_layer)
-                gis = st.session_state.get(gis_key) or run_gis_engines(active_block, pkg)
-                plan, warns, used_m = run_gemini_final_synthesis(active_block, pkg, gis)
-                st.session_state[pkg_key] = pkg
-                st.session_state[gis_key] = gis
-                st.session_state[plan_key] = plan
-                st.session_state[warn_key] = warns
-                st.session_state[f"m_{active_block['code']}"] = used_m
-                st.rerun()
-        except Exception as exc:
-            st.error(str(exc))
-
-    pkg = st.session_state.get(pkg_key)
-    if pkg:
-        with st.expander(f"طبقات الأقمار ({len(pkg['all_images'])})"):
-            for lyr_item in pkg["layers"]:
-                st.caption(f"{lyr_item['title']} · {lyr_item['satellite']}")
-                for im in lyr_item["images"]:
-                    if im.get("bytes"):
-                        st.image(im["bytes"], caption=im["label"], width="stretch")
-
-    st.divider()
-    with st.expander("صور وطبقات إضافية"):
-        for sat_key, sat_cfg in SATELLITE_LAYERS.items():
-            for lyr in sat_cfg["layers"]:
-                files = st.file_uploader(
-                    f"{sat_cfg['name']} · {lyr['title']}",
-                    type=["png", "jpg", "jpeg", "tif", "tiff"],
-                    accept_multiple_files=True,
-                    key=f"up_{active_block['code']}_{lyr['id']}",
-                )
-                if files:
-                    uploaded_by_layer[lyr["id"]] = files[:IMAGES_PER_LAYER]
-
-    with st.expander("إضافة بلوك"):
-        n_code = st.text_input("الكود", placeholder="ABB-2")
-        n_lat = st.number_input("Lat", value=23.95, format="%.4f")
-        n_lon = st.number_input("Lon", value=34.30, format="%.4f")
-        if st.button("حفظ", width="stretch") and n_code.strip():
-            d = 0.0625
-            verts = [
-                {"lat": round(n_lat + d, 6), "lon": round(n_lon - d, 6)},
-                {"lat": round(n_lat + d, 6), "lon": round(n_lon + d, 6)},
-                {"lat": round(n_lat - d, 6), "lon": round(n_lon + d, 6)},
-                {"lat": round(n_lat - d, 6), "lon": round(n_lon - d, 6)},
-            ]
-            area, utm_pts = compute_area_and_utm(verts)
-            st.session_state.blocks.insert(0, {
-                "code": n_code.strip(),
-                "source": "إضافة يدوية",
-                "sector": "الصحراء الشرقية",
-                "area_km2": area,
-                "centroid_lat": round(n_lat, 6),
-                "centroid_lon": round(n_lon, 6),
-                "vertices": verts,
-                "utm_36n": utm_pts,
-            })
-            st.session_state.selected_code = n_code.strip()
-            st.rerun()
-
-ee_ok, ee_status = init_ee_client()
-key_val = secret_diag["key"]
-used_m = st.session_state.get(f"m_{active_block['code']}", GEMINI_MODELS[0])
-key_lbl = f"متفعل (...{key_val[-4:]}) · {used_m}" if key_val else "غير مضبوط"
-
-st.markdown(
-    f"""
-    <div class="hero-box">
-        <div class="hero-title">{COMPANY_NAME} — البلوك {active_block['code']}</div>
-        <div class="hero-meta">{active_block['source']} · {ee_status} · Gemini: {key_lbl}</div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-gis = st.session_state.get(gis_key)
-if not gis:
-    dummy_pkg = prepare_temporal_package(active_block, period_a, period_b, {})
-    gis = run_gis_engines(active_block, dummy_pkg)
-
-c1, c2, c3, c4, c5 = st.columns(5)
-for col, lbl, val in [
-    (c1, "التوافق المجمع (GIS)", f"{gis['weighted_overlay_pct']}%"),
-    (c2, "المحرك الطيفي", f"{gis['spectral_engine_pct']}%"),
-    (c3, "محرك الرادار SAR", f"{gis['sar_engine_pct']}%"),
-    (c4, "التغير الزمني", f"{gis['temporal_change_pct']}%"),
-    (c5, "توافق المحركات", gis["engines_in_agreement"]),
-]:
-    col.markdown(f'<div class="kpi-card"><div class="kpi-lbl">{lbl}</div><div class="kpi-val">{val}</div></div>', unsafe_allow_html=True)
-
-st.caption(gis["disclaimer"])
-st.write("")
-
-plan = st.session_state.get(plan_key)
-if HAS_FOLIUM:
-    m = folium.Map(location=[active_block["centroid_lat"], active_block["centroid_lon"]], zoom_start=11, tiles="Esri.WorldImagery")
-    folium.Polygon(
-        locations=[[v["lat"], v["lon"]] for v in active_block["vertices"]],
-        color="#d4af37", weight=3, fill=True, fill_color="#d4af37", fill_opacity=0.20,
-    ).add_to(m)
-    if plan:
-        for v in plan.get("veins", []):
-            folium.PolyLine(locations=[[c["lat"], c["lon"]] for c in v["coordinates"]], color="#ff9900", weight=4).add_to(m)
-        for d in plan.get("drill_points", []):
-            folium.Marker(location=[d["lat"], d["lon"]], icon=folium.Icon(color="red", icon="info-sign")).add_to(m)
-    st_folium(m, width=None, height=500)
-else:
-    st.info("مكتبة folium غير متاحة.")
-
-if plan:
-    for w in st.session_state.get(warn_key, []):
-        st.warning(w)
-    st.markdown('<div class="rtl-box"><h3>التقرير النهائي (RS/GIS + الزمن ← Gemini)</h3></div>', unsafe_allow_html=True)
-    st.write(plan["executive_summary"])
-    st.write(plan["gis_synthesis"])
-    st.write(plan["field_recommendations"])
-
-    col_v, col_d = st.columns(2)
-    with col_v:
-        st.dataframe(pd.DataFrame(plan["veins"])[["name", "strike", "estimated_thickness_m"]] if plan["veins"] else pd.DataFrame(), hide_index=True, width="stretch")
-    with col_d:
-        st.dataframe(pd.DataFrame(plan["drill_points"])[["hole_id", "priority", "target_depth_m", "lat", "lon"]] if plan["drill_points"] else pd.DataFrame(), hide_index=True, width="stretch")
-
-    d1, d2 = st.columns(2)
-    d1.download_button(f"تحميل KML ({active_block['code']})", data=build_kml(active_block, plan, gis), file_name=f"{active_block['code']}.kml", mime="application/vnd.google-earth.kml+xml", type="primary", width="stretch")
-    if pkg:
-        d2.download_button(f"تحميل حزمة ZIP ({active_block['code']})", data=build_zip_bundle(active_block, pkg, gis, plan), file_name=f"{active_block['code']}_Bundle.zip", mime="application/zip", width="stretch")
-
-st.divider()
-st.markdown('<div class="rtl-box"><h3>مقارنة البلوكات (2 إلى 4 بلوكات وترتيب الأعلى تقييماً)</h3></div>', unsafe_allow_html=True)
-default_cmp = [c for c in ["ABB", "Fh65", "Fg62", "Bg83"] if c in codes][:3]
-selected_cmp = st.multiselect("اختر البلوكات", options=codes, default=default_cmp, max_selections=4)
-if st.button("مقارنة وترتيب") and len(selected_cmp) >= 2:
-    with st.spinner("حساب مؤشرات RS/GIS والزمن وترتيب البلوكات..."):
-        ranked, report = compare_blocks_ranked([b for b in st.session_state.blocks if b["code"] in selected_cmp], period_a, period_b)
-        st.session_state["cmp_rows"] = ranked
-        st.session_state["cmp_report"] = report
-if "cmp_rows" in st.session_state:
-    st.dataframe(pd.DataFrame(st.session_state["cmp_rows"]), hide_index=True, width="stretch")
-if "cmp_report" in st.session_state:
-    st.markdown(st.session_state["cmp_report"])
+    seen = set()
+    for idx, code in enumerate(RAW_BLOCK_CODES):
+        c = code.strip()
+        if not c or c.upper() == "ABB" or c in seen:
+            continue
+        seen.add(c)
+        blocks.append(finalize_block({"code": c, "origin": "HTML_RAW_BLOCK_CODES"}, idx))
+
+    for i, item in enumerate(EXTRA_CUSTOM_BLOCKS):
+        c = str(item.get("code", "")).strip()
+        if not c or c.upper() == "ABB" or c in seen:
+            continue
+        seen.add(c)
+        blocks.append(finalize_block({**item, "origin": "EXTRA_CUSTOM_BLOCKS"}, len(blocks) + i))
+
+    return blocks, "HTML_RAW_BLOCK_CODES"
