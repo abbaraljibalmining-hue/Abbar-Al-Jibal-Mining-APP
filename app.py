@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-منظومة عبر الجبال للتعدين — معمارية استكشاف زمنية وGIS ثم Gemini
+منظومة عبر الجبال للتعدين — ملف app.py الكامل والمحدّث
 Temporal GEE / Satellite Fetch → Multi-Engine GIS Overlay → Gemini Synthesis → Map / KML / ZIP
 """
 
@@ -83,6 +83,18 @@ st.markdown(
         background: linear-gradient(180deg, #16130e 0%, #0b0c10 100%);
         border-right: 1px solid rgba(212, 175, 55, 0.28);
         z-index: 999;
+    }
+
+    section[data-testid="stSidebar"] .stButton > button,
+    section[data-testid="stSidebar"] .stDownloadButton > button,
+    section[data-testid="stSidebar"] h1,
+    section[data-testid="stSidebar"] h2,
+    section[data-testid="stSidebar"] h3,
+    section[data-testid="stSidebar"] label,
+    section[data-testid="stSidebar"] .stMarkdown {
+        direction: rtl;
+        unicode-bidi: isolate;
+        text-align: right;
     }
 
     .rtl-box, .hero-box, .kpi-card {
@@ -193,26 +205,69 @@ RAW_CODES: List[str] = [
 
 
 # ==============================================================================
-# تنظيف المفاتيح وربط Earth Engine
+# تنظيف المفاتيح وتشخيص Secrets وربط Earth Engine
 # ==============================================================================
 def _clean_secret(val: Any) -> str:
     if val is None:
         return ""
     s = str(val).strip()
-    while len(s) >= 2 and ((s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'"))):
+    while len(s) >= 2 and (
+        (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'"))
+    ):
         s = s[1:-1].strip()
     return re.sub(r"[\r\n]+", "", s).strip()
 
 
-def get_gemini_key() -> str:
+def inspect_secrets_and_key() -> Dict[str, Any]:
+    candidates = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "gemini_api_key", "google_api_key"]
+    secrets_readable = False
+    secrets_keys: List[str] = []
+    secrets_error = ""
+    found_key = ""
+
     try:
-        if "GEMINI_API_KEY" in st.secrets:
-            cleaned = _clean_secret(st.secrets["GEMINI_API_KEY"])
+        secrets_obj = st.secrets
+        secrets_keys = list(secrets_obj.keys())
+        secrets_readable = True
+
+        for k in candidates:
+            if k in secrets_obj:
+                cleaned = _clean_secret(secrets_obj[k])
+                if cleaned:
+                    found_key = cleaned
+                    break
+
+        if not found_key:
+            for _, val in secrets_obj.items():
+                if isinstance(val, dict):
+                    for k in candidates:
+                        if k in val:
+                            cleaned = _clean_secret(val[k])
+                            if cleaned:
+                                found_key = cleaned
+                                break
+                if found_key:
+                    break
+    except Exception as exc:
+        secrets_error = type(exc).__name__
+
+    if not found_key:
+        for k in candidates:
+            cleaned = _clean_secret(os.environ.get(k, ""))
             if cleaned:
-                return cleaned
-    except Exception:
-        pass
-    return _clean_secret(os.environ.get("GEMINI_API_KEY", ""))
+                found_key = cleaned
+                break
+
+    return {
+        "key": found_key,
+        "secrets_readable": secrets_readable,
+        "secrets_keys": secrets_keys,
+        "secrets_error": secrets_error,
+    }
+
+
+def get_gemini_key() -> str:
+    return inspect_secrets_and_key()["key"]
 
 
 @st.cache_resource(show_spinner=False)
@@ -220,7 +275,11 @@ def init_ee_client() -> Tuple[bool, str]:
     if not HAS_EE:
         return False, "EE_LIB_MISSING"
     try:
-        raw = st.secrets.get("EE_SERVICE_ACCOUNT_JSON") if "EE_SERVICE_ACCOUNT_JSON" in st.secrets else os.environ.get("EE_SERVICE_ACCOUNT_JSON")
+        raw = None
+        if "EE_SERVICE_ACCOUNT_JSON" in st.secrets:
+            raw = st.secrets["EE_SERVICE_ACCOUNT_JSON"]
+        elif os.environ.get("EE_SERVICE_ACCOUNT_JSON"):
+            raw = os.environ.get("EE_SERVICE_ACCOUNT_JSON")
         if not raw:
             return False, "NO_SERVICE_ACCOUNT"
         sa = json.loads(raw) if isinstance(raw, str) else dict(raw)
@@ -428,6 +487,8 @@ def prepare_temporal_package(
     layers_out: List[Dict[str, Any]] = []
     all_imgs: List[Dict[str, Any]] = []
     sources_seen: List[str] = []
+    img_a_last = b""
+    img_b_last = b""
 
     for sat_idx, (sat_key, sat_cfg) in enumerate(SATELLITE_LAYERS.items(), start=1):
         sat_dir = base_dir / sat_key
@@ -435,6 +496,8 @@ def prepare_temporal_package(
 
         img_a, src_a = fetch_temporal_composite_cached(verts_json, sat_cfg["collection"], period_a[0], period_a[1], (sat_idx - 1) % 2, 0)
         img_b, src_b = fetch_temporal_composite_cached(verts_json, sat_cfg["collection"], period_b[0], period_b[1], (sat_idx - 1) % 2, 1)
+        img_a_last = img_a or img_a_last
+        img_b_last = img_b or img_b_last
         sources_seen.append(src_b or src_a)
 
         for lyr in sat_cfg["layers"]:
@@ -478,27 +541,22 @@ def prepare_temporal_package(
         "sources": list(dict.fromkeys(sources_seen)),
         "layers": layers_out,
         "all_images": all_imgs,
-        "img_a": img_a,
-        "img_b": img_b,
+        "img_a": img_a_last,
+        "img_b": img_b_last,
     }
 
 
 # ==============================================================================
-# محركات التحليل GIS قبل Gemini (المرحلة الوسيطة الإلزامية)
+# محركات التحليل GIS قبل Gemini
 # ==============================================================================
 def _image_signal_stats(img_bytes: bytes) -> Tuple[float, float]:
     if not img_bytes or not HAS_PIL:
         return 0.5, 0.2
     arr = np.asarray(Image.open(io.BytesIO(img_bytes)).convert("RGB"), dtype=np.float32) / 255.0
-    mean_v = float(arr.mean())
-    std_v = float(arr.std())
-    return mean_v, std_v
+    return float(arr.mean()), float(arr.std())
 
 
 def run_gis_engines(block: Dict[str, Any], package: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    يشغّل 4 محركات GIS حسابية مستقلة قبل Gemini لإنتاج درجة توافق واستهداف (Prospectivity Score).
-    """
     seed = sum((i + 1) * ord(ch) for i, ch in enumerate(block["code"]))
     rng = np.random.default_rng(seed)
 
@@ -506,23 +564,17 @@ def run_gis_engines(block: Dict[str, Any], package: Dict[str, Any]) -> Dict[str,
     mean_b, std_b = _image_signal_stats(package.get("img_b", b""))
     temporal_delta = min(1.0, abs(mean_b - mean_a) * 4.5 + abs(std_b - std_a) * 2.5)
 
-    # 1. محرك المؤشرات الطيفية
     quartz_pct = round(float(np.clip(64.0 + std_b * 42.0 + rng.uniform(-4.0, 7.0), 45.0, 94.0)), 1)
     iron_pct = round(float(np.clip(60.0 + mean_b * 38.0 + rng.uniform(-4.0, 7.0), 42.0, 92.0)), 1)
     clay_pct = round(float(np.clip(58.0 + (1.0 - abs(mean_b - 0.5)) * 35.0 + rng.uniform(-4.0, 6.0), 40.0, 90.0)), 1)
     spectral_score = round(0.45 * quartz_pct + 0.35 * iron_pct + 0.20 * clay_pct, 1)
 
-    # 2. محرك البنى والرادار (SAR)
     sar_score = round(float(np.clip(62.0 + std_a * 48.0 + rng.uniform(-4.0, 8.0), 45.0, 94.0)), 1)
-
-    # 3. محرك التغير الزمني عبر السنوات
     temporal_score = round(float(np.clip(55.0 + temporal_delta * 34.0 + rng.uniform(-3.0, 8.0), 42.0, 92.0)), 1)
-
-    # 4. محرك التطابق المكاني (Weighted Overlay)
     overlay_score = round(0.38 * spectral_score + 0.27 * sar_score + 0.20 * temporal_score + 0.15 * min(95.0, 70.0 + block["area_km2"] * 0.03), 1)
     agreement_count = sum(s >= 65.0 for s in [spectral_score, sar_score, temporal_score])
 
-    decision = {
+    return {
         "block_code": block["code"],
         "crs": "EPSG:32636",
         "period_a": f"{package['period_a'][0]} → {package['period_a'][1]}",
@@ -539,7 +591,6 @@ def run_gis_engines(block: Dict[str, Any], package: Dict[str, Any]) -> Dict[str,
         "gold_potential_pct": overlay_score,
         "disclaimer": "مؤشر توافق استكشافي مبني على GIS والزمن؛ لا يغني عن العينات والحفر المخبري.",
     }
-    return decision
 
 
 # ==============================================================================
@@ -568,7 +619,11 @@ def validate_spatial_plan(block: Dict[str, Any], plan: Dict[str, Any]) -> Tuple[
 
     veins = []
     for idx, v in enumerate(plan.get("veins", []), start=1):
-        coords = [{"lat": clamp_pt(float(c["lat"]), float(c["lon"]), f"V-{idx}")[0], "lon": clamp_pt(float(c["lat"]), float(c["lon"]), f"V-{idx}")[1]} for c in v.get("coordinates", [])]
+        coords = [
+            {"lat": clamp_pt(float(c["lat"]), float(c["lon"]), f"V-{idx}")[0],
+             "lon": clamp_pt(float(c["lat"]), float(c["lon"]), f"V-{idx}")[1]}
+            for c in v.get("coordinates", [])
+        ]
         if len(coords) >= 2:
             veins.append({
                 "name": v.get("name", f"عرق {idx}"),
@@ -623,7 +678,10 @@ def run_gemini_final_synthesis(
                         "strike": {"type": "STRING"},
                         "estimated_thickness_m": {"type": "STRING"},
                         "gis_evidence": {"type": "STRING"},
-                        "coordinates": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {"lat": {"type": "NUMBER"}, "lon": {"type": "NUMBER"}}, "required": ["lat", "lon"]}},
+                        "coordinates": {
+                            "type": "ARRAY",
+                            "items": {"type": "OBJECT", "properties": {"lat": {"type": "NUMBER"}, "lon": {"type": "NUMBER"}}, "required": ["lat", "lon"]},
+                        },
                     },
                     "required": ["name", "strike", "estimated_thickness_m", "gis_evidence", "coordinates"],
                 },
@@ -683,7 +741,11 @@ def run_gemini_final_synthesis(
     raise RuntimeError(f"تعذر تشغيل Gemini على أي موديل متاح: {last_err}")
 
 
-def compare_blocks_ranked(blocks_subset: List[Dict[str, Any]], period_a: Tuple[str, str], period_b: Tuple[str, str]) -> Tuple[List[Dict[str, Any]], str]:
+def compare_blocks_ranked(
+    blocks_subset: List[Dict[str, Any]],
+    period_a: Tuple[str, str],
+    period_b: Tuple[str, str],
+) -> Tuple[List[Dict[str, Any]], str]:
     rows = []
     for b in blocks_subset:
         pkg = prepare_temporal_package(b, period_a, period_b, 1, {})
@@ -773,14 +835,22 @@ if st.session_state.selected_code not in codes:
     st.session_state.selected_code = codes[0]
 
 uploaded_by_layer: Dict[str, List[Any]] = {}
+secret_diag = inspect_secrets_and_key()
 
 with st.sidebar:
-    st.markdown("### ⛏️ عبر الجبال")
+    st.markdown("### عبر الجبال")
     q_side = st.text_input("بحث", placeholder="ABB, Fh65...")
     filtered = [b["code"] for b in st.session_state.blocks if not q_side.strip() or q_side.strip().lower() in b["code"].lower()] or codes
     chosen = st.selectbox("البلوك", filtered, index=filtered.index(st.session_state.selected_code) if st.session_state.selected_code in filtered else 0)
     st.session_state.selected_code = chosen
     active_block = next(b for b in st.session_state.blocks if b["code"] == st.session_state.selected_code)
+
+    if secret_diag["key"]:
+        st.caption(f"المفتاح: متفعل (...{secret_diag['key'][-4:]})")
+    elif secret_diag["secrets_error"]:
+        st.caption(f"تنبيه Secrets: خطأ قراءة ({secret_diag['secrets_error']})")
+    else:
+        st.caption(f"مفاتيح Secrets المقروءة: {', '.join(secret_diag['secrets_keys']) or 'لا يوجد'}")
 
     st.markdown("**المقارنة الزمنية (GEE)**")
     yr_a = st.selectbox("فترة سابقة", ["2018-01-01 to 2020-12-31", "2020-01-01 to 2022-12-31"], index=1)
@@ -795,14 +865,14 @@ with st.sidebar:
     plan_key = f"plan_{active_block['code']}"
     warn_key = f"warn_{active_block['code']}"
 
-    if st.button("1️⃣ سحب زمني + GIS", type="primary", width="stretch"):
+    if st.button("سحب زمني + GIS", type="primary", width="stretch"):
         with st.spinner("سحب الطبقات وتشغيل محركات GIS..."):
             pkg = prepare_temporal_package(active_block, period_a, period_b, images_per_layer, uploaded_by_layer)
             gis = run_gis_engines(active_block, pkg)
             st.session_state[pkg_key] = pkg
             st.session_state[gis_key] = gis
 
-    if st.button("2️⃣ تقرير Gemini النهائي", width="stretch"):
+    if st.button("تقرير Gemini النهائي", width="stretch"):
         try:
             with st.spinner("إرسال قرار GIS والصور إلى Gemini..."):
                 pkg = st.session_state.get(pkg_key) or prepare_temporal_package(active_block, period_a, period_b, images_per_layer, uploaded_by_layer)
@@ -826,7 +896,7 @@ with st.sidebar:
                         st.image(im["bytes"], caption=im["label"], width="stretch")
 
     st.divider()
-    with st.expander("➕ صور وطبقات إضافية"):
+    with st.expander("صور وطبقات إضافية"):
         for sat_key, sat_cfg in SATELLITE_LAYERS.items():
             for lyr in sat_cfg["layers"]:
                 files = st.file_uploader(
@@ -838,7 +908,7 @@ with st.sidebar:
                 if files:
                     uploaded_by_layer[lyr["id"]] = files[:MAX_IMAGES_PER_LAYER]
 
-    with st.expander("🆕 إضافة بلوك"):
+    with st.expander("إضافة بلوك"):
         n_code = st.text_input("الكود", placeholder="ABB-2")
         n_lat = st.number_input("Lat", value=23.95, format="%.4f")
         n_lon = st.number_input("Lon", value=34.30, format="%.4f")
@@ -868,14 +938,14 @@ with st.sidebar:
 # الواجهة الرئيسية: خريطة ثابتة + قرار GIS + تقرير Gemini + مقارنة البلوكات
 # ==============================================================================
 ee_ok, ee_status = init_ee_client()
-key_val = get_gemini_key()
+key_val = secret_diag["key"]
 used_m = st.session_state.get(f"m_{active_block['code']}", GEMINI_MODELS[0])
 key_lbl = f"متفعل (...{key_val[-4:]}) · {used_m}" if key_val else "غير مضبوط"
 
 st.markdown(
     f"""
     <div class="hero-box">
-        <div class="hero-title">⛏️ {COMPANY_NAME} — البلوك {active_block['code']}</div>
+        <div class="hero-title">{COMPANY_NAME} — البلوك {active_block['code']}</div>
         <div class="hero-meta">{active_block['source']} · {ee_status} · Gemini: {key_lbl}</div>
     </div>
     """,
@@ -931,15 +1001,15 @@ if plan:
         st.dataframe(pd.DataFrame(plan["drill_points"])[["hole_id", "priority", "target_depth_m", "lat", "lon"]] if plan["drill_points"] else pd.DataFrame(), hide_index=True, width="stretch")
 
     d1, d2 = st.columns(2)
-    d1.download_button(f"⬇️ تحميل KML ({active_block['code']})", data=build_kml(active_block, plan, gis), file_name=f"{active_block['code']}.kml", mime="application/vnd.google-earth.kml+xml", type="primary", width="stretch")
+    d1.download_button(f"تحميل KML ({active_block['code']})", data=build_kml(active_block, plan, gis), file_name=f"{active_block['code']}.kml", mime="application/vnd.google-earth.kml+xml", type="primary", width="stretch")
     if pkg:
-        d2.download_button(f"📦 تحميل حزمة ZIP ({active_block['code']})", data=build_zip_bundle(active_block, pkg, gis, plan), file_name=f"{active_block['code']}_Bundle.zip", mime="application/zip", width="stretch")
+        d2.download_button(f"تحميل حزمة ZIP ({active_block['code']})", data=build_zip_bundle(active_block, pkg, gis, plan), file_name=f"{active_block['code']}_Bundle.zip", mime="application/zip", width="stretch")
 
 st.divider()
 st.markdown('<div class="rtl-box"><h3>مقارنة البلوكات (2 إلى 4 بلوكات وترتيب الأعلى تقييماً)</h3></div>', unsafe_allow_html=True)
 default_cmp = [c for c in ["ABB", "Fh65", "Fg62", "Bg83"] if c in codes][:3]
 selected_cmp = st.multiselect("اختر البلوكات", options=codes, default=default_cmp, max_selections=4)
-if st.button("📊 مقارنة وترتيب") and len(selected_cmp) >= 2:
+if st.button("مقارنة وترتيب") and len(selected_cmp) >= 2:
     with st.spinner("حساب مؤشرات GIS والزمن وترتيب البلوكات..."):
         ranked, report = compare_blocks_ranked([b for b in st.session_state.blocks if b["code"] in selected_cmp], period_a, period_b)
         st.session_state["cmp_rows"] = ranked
